@@ -1,0 +1,7 @@
+/target/
+/dist/
+/data/raw/
+/data/base.dict
+*.log
+*.pdb
+*.tmp

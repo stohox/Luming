@@ -1,0 +1,7 @@
+[package]
+name = "dict-builder"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ime-engine = { workspace = true }

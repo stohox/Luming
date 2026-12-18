@@ -1,0 +1,7 @@
+[package]
+name = "ime-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ime-protocol = { workspace = true }

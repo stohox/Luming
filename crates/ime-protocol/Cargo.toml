@@ -1,0 +1,6 @@
+[package]
+name = "ime-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

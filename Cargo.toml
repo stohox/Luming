@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ime-protocol",
+    "crates/ime-engine",
+    "crates/ime-server",
+    "crates/ime-tsf",
+    "tools/dict-builder",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+ime-protocol = { path = "crates/ime-protocol" }
+ime-engine = { path = "crates/ime-engine" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
