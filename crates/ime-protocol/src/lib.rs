@@ -1,8 +1,8 @@
-//! Minimal zero-dependency binary IPC protocol between `ime_tsf.dll` and `ime_server.exe`.
+//! Minimal zero-dependency binary IPC protocol between `luming_tsf.dll` and `Luming.exe`.
 
 use std::io::{self, Read, Write};
 
-pub const PIPE_NAME: &str = r"\\.\pipe\ZenImePipe";
+pub const PIPE_NAME: &str = r"\\.\pipe\LumingImePipe";
 pub const MAX_FRAME_SIZE: usize = 256 * 1024;
 
 pub const MOD_SHIFT: u8 = 1 << 0;

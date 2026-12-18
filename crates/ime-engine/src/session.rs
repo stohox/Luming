@@ -4,6 +4,7 @@ use ime_protocol::{KeyResponse, MOD_ALT, MOD_CAPS, MOD_CTRL, MOD_SHIFT};
 
 use crate::decoder::{decode, Candidate};
 use crate::dict::Dictionary;
+use crate::en_dict::suggest_english;
 use crate::scheme::InputScheme;
 use crate::user_dict::UserDict;
 
@@ -119,10 +120,10 @@ impl Session {
     }
 
     /// Toggle Chinese/English mode (triggered on Shift tap).
-    /// If switching to English while composing, commits raw ASCII so nothing typed is lost.
+    /// If switching while composing, commits raw ASCII so nothing typed is lost.
     pub fn toggle_mode(&mut self) -> KeyResponse {
         self.is_chinese = !self.is_chinese;
-        let commit_text = if !self.is_chinese && self.is_composing() {
+        let commit_text = if self.is_composing() {
             let raw = self.collect_raw_all();
             self.clear_composition();
             Some(raw)
@@ -157,14 +158,62 @@ impl Session {
         if (modifiers & (MOD_CTRL | MOD_ALT)) != 0 {
             return false;
         }
-        // In English mode or CapsLock on (when not composing), pass through everything.
-        if (!self.is_chinese || (modifiers & MOD_CAPS) != 0) && !self.is_composing() {
+        // CapsLock on (when not composing): pass through everything directly.
+        if (modifiers & MOD_CAPS) != 0 && !self.is_composing() {
             return false;
         }
 
         let c = char::from_u32(ch);
+
+        // --- English mode with offline word prediction ---
+        if !self.is_chinese {
+            if self.is_composing() {
+                if matches!(
+                    vk,
+                    VK_BACK
+                        | VK_RETURN
+                        | VK_ESCAPE
+                        | VK_SPACE
+                        | VK_PRIOR
+                        | VK_NEXT
+                        | VK_UP
+                        | VK_DOWN
+                        | VK_LEFT
+                        | VK_RIGHT
+                        | VK_TAB
+                        | VK_OEM_MINUS
+                        | VK_OEM_PLUS
+                ) {
+                    return true;
+                }
+                if let Some(ch_val) = c {
+                    if ch_val.is_ascii_alphabetic() || ch_val == '\'' {
+                        return true;
+                    }
+                    if ch_val.is_ascii_digit() {
+                        let d = (ch_val as u8 - b'0') as usize;
+                        if (1..=self.page_size).contains(&d) {
+                            return true;
+                        }
+                    }
+                    if ch_val.is_ascii_punctuation() {
+                        return true;
+                    }
+                }
+                return false;
+            } else {
+                // Start English word prediction on any ASCII letter (supports Shift+A for Capitalized words).
+                if let Some(ch_val) = c {
+                    if ch_val.is_ascii_alphabetic() {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+
         if self.is_composing() {
-            // While composing, eat letters, digits 1..=page_size, navigation, Space, Enter, Esc, Backspace, punctuation.
+            // While composing in Chinese, eat letters, digits 1..=page_size, navigation, Space, Enter, Esc, Backspace, punctuation.
             if matches!(
                 vk,
                 VK_BACK
@@ -249,14 +298,21 @@ impl Session {
         // --- Not composing yet ---
         if !self.is_composing() {
             if let Some(ch_val) = c {
-                if ch_val.is_ascii_lowercase() && (modifiers & MOD_SHIFT) == 0 {
+                if !self.is_chinese && ch_val.is_ascii_alphabetic() {
                     self.raw_remaining.push(ch_val);
                     self.refresh(scheme, dict, user_dict);
                     return self.state_response(true, None);
                 }
-                if let Some(punc) = self.consume_punctuation(ch_val) {
-                    self.last_committed_char = punc.chars().last();
-                    return self.state_response(true, Some(punc));
+                if self.is_chinese && ch_val.is_ascii_lowercase() && (modifiers & MOD_SHIFT) == 0 {
+                    self.raw_remaining.push(ch_val);
+                    self.refresh(scheme, dict, user_dict);
+                    return self.state_response(true, None);
+                }
+                if self.is_chinese {
+                    if let Some(punc) = self.consume_punctuation(ch_val) {
+                        self.last_committed_char = punc.chars().last();
+                        return self.state_response(true, Some(punc));
+                    }
                 }
             }
             return self.state_response(false, None);
@@ -288,7 +344,13 @@ impl Session {
                 return self.state_response(true, None);
             }
             VK_SPACE => {
-                let commit = self.select_index(self.selected_idx, scheme, dict, user_dict);
+                let mut commit = self.select_index(self.selected_idx, scheme, dict, user_dict);
+                if !self.is_chinese {
+                    if let Some(ref mut text) = commit {
+                        text.push(' ');
+                        self.last_committed_char = Some(' ');
+                    }
+                }
                 return self.state_response(true, commit);
             }
             VK_DOWN | VK_RIGHT | VK_TAB => {
@@ -319,7 +381,12 @@ impl Session {
         }
 
         if let Some(ch_val) = c {
-            if ch_val.is_ascii_lowercase() || ch_val == '\'' {
+            let allow_letter = if self.is_chinese {
+                ch_val.is_ascii_lowercase() || ch_val == '\''
+            } else {
+                ch_val.is_ascii_alphabetic() || ch_val == '\''
+            };
+            if allow_letter {
                 if self.raw_remaining.len() < 48 {
                     self.raw_remaining.push(ch_val);
                     self.refresh(scheme, dict, user_dict);
@@ -335,12 +402,21 @@ impl Session {
                     return self.state_response(true, commit);
                 }
             }
-            // Punctuation while composing: commit best candidate + Chinese punctuation seamlessly!
-            if let Some(punc) = self.consume_punctuation(ch_val) {
-                let mut committed = self.commit_best_remaining(user_dict);
-                committed.push_str(&punc);
-                self.last_committed_char = committed.chars().last();
+            // Punctuation while composing:
+            if !self.is_chinese && ch_val.is_ascii_punctuation() {
+                let mut committed = self.collect_raw_all();
+                committed.push(ch_val);
+                self.clear_composition();
+                self.last_committed_char = Some(ch_val);
                 return self.state_response(true, Some(committed));
+            }
+            if self.is_chinese {
+                if let Some(punc) = self.consume_punctuation(ch_val) {
+                    let mut committed = self.commit_best_remaining(user_dict);
+                    committed.push_str(&punc);
+                    self.last_committed_char = committed.chars().last();
+                    return self.state_response(true, Some(committed));
+                }
             }
         }
 
@@ -364,6 +440,12 @@ impl Session {
     }
 
     fn refresh(&mut self, scheme: InputScheme, dict: &Dictionary, user_dict: &UserDict) {
+        if !self.is_chinese {
+            self.preedit_tail = self.raw_remaining.clone();
+            self.candidates = suggest_english(&self.raw_remaining, user_dict, 30);
+            self.selected_idx = 0;
+            return;
+        }
         let res = decode(&self.raw_remaining, scheme, dict, user_dict, 50);
         self.preedit_tail = res.preedit_display;
         self.candidates = res.candidates;
@@ -539,7 +621,28 @@ mod tests {
 
         let t = sess.toggle_mode();
         assert!(!t.is_chinese);
-        assert!(!sess.test_key('A' as u16, 'a' as u32, 0));
+        // English mode now predicts words while typing ASCII letters!
+        assert!(sess.test_key('H' as u16, 'h' as u32, 0));
+        for c in "hel".chars() {
+            let r = sess.handle_key(c.to_ascii_uppercase() as u16, c as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+            assert!(r.eaten);
+        }
+        let view = sess.candidate_view().expect("english suggestions should appear");
+        assert_eq!(view.page_items[0], "hel");
+        assert!(view.page_items.iter().any(|w| w == "hello"));
+
+        // Selecting #2 commits the suggested English word!
+        let hello_idx = view.page_items.iter().position(|w| w == "hello").unwrap();
+        let digit_ch = (b'1' + hello_idx as u8) as char;
+        let pick = sess.handle_key(digit_ch as u16, digit_ch as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(pick.commit_text.as_deref(), Some("hello"));
+
+        // Space in English mode commits exact typed text + space without corrupting unknown words
+        for c in "myvar".chars() {
+            sess.handle_key(c.to_ascii_uppercase() as u16, c as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        }
+        let sp = sess.handle_key(VK_SPACE, ' ' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(sp.commit_text.as_deref(), Some("myvar "));
     }
 
     #[test]

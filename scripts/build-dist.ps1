@@ -12,15 +12,16 @@ try {
         Write-Host "[1/3] Using existing data\base.dict"
     }
 
-    Write-Host "[2/3] Building ime_server.exe and ime_tsf.dll (release)..."
+    Write-Host "[2/3] Building Luming.exe and luming_tsf.dll (release)..."
     cargo build --release -p ime-server -p ime-tsf
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
     Write-Host "[3/3] Assembling dist/..."
     $Dist = Join-Path $Root "dist"
     New-Item -ItemType Directory -Force $Dist | Out-Null
-    Copy-Item -Force "target\release\ime_server.exe" (Join-Path $Dist "ime_server.exe")
-    Copy-Item -Force "target\release\ime_tsf.dll" (Join-Path $Dist "ime_tsf.dll")
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Dist "ime_server.exe"), (Join-Path $Dist "ime_tsf.dll")
+    Copy-Item -Force "target\release\Luming.exe" (Join-Path $Dist "Luming.exe")
+    Copy-Item -Force "target\release\luming_tsf.dll" (Join-Path $Dist "luming_tsf.dll")
     Copy-Item -Force "data\base.dict" (Join-Path $Dist "base.dict")
 
     Write-Host ""

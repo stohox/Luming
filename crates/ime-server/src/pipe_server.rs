@@ -1,4 +1,4 @@
-//! Windows Named Pipe server (`\\.\pipe\ZenImePipe`) with AppContainer (UWP) ACL support.
+//! Windows Named Pipe server (`\\.\pipe\LumingImePipe`) with AppContainer (UWP) ACL support.
 
 use std::io::{self, Read, Write};
 use std::ptr;

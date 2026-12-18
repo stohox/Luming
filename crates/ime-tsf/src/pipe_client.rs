@@ -145,11 +145,11 @@ fn try_launch_server() {
     let Some(dir) = PathBuf::from(dll).parent().map(|p| p.to_path_buf()) else {
         return;
     };
-    let server_exe = dir.join("ime_server.exe");
+    let server_exe = dir.join("Luming.exe");
     if !server_exe.is_file() {
         return;
     }
-    let mut cmd_wide: Vec<u16> = format!("\"{}\"", server_exe.display())
+    let mut cmd_wide: Vec<u16> = format!("\"{}\" --background", server_exe.display())
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();

@@ -1,5 +1,5 @@
-//! End-to-end integration test against the real `ime_server.exe` binary over Windows Named Pipe
-//! AND real COM DLL loading / `DllGetClassObject` verification of `ime_tsf.dll`.
+//! End-to-end integration test against the real `Luming.exe` binary over Windows Named Pipe
+//! AND real COM DLL loading / `DllGetClassObject` verification of `luming_tsf.dll`.
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -146,7 +146,7 @@ impl Drop for ChildGuard {
 }
 
 #[test]
-#[ignore = "runs against built dist/ime_server.exe and dist/ime_tsf.dll"]
+#[ignore = "runs against built dist/Luming.exe and dist/luming_tsf.dll"]
 fn e2e_server_pipe_and_com_dll() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -155,12 +155,12 @@ fn e2e_server_pipe_and_com_dll() {
         .unwrap()
         .to_path_buf();
     let dist = root.join("dist");
-    let server_exe = dist.join("ime_server.exe");
-    let tsf_dll = dist.join("ime_tsf.dll");
+    let server_exe = dist.join("Luming.exe");
+    let tsf_dll = dist.join("luming_tsf.dll");
     assert!(server_exe.is_file(), "missing {}", server_exe.display());
     assert!(tsf_dll.is_file(), "missing {}", tsf_dll.display());
 
-    // 1. Verify COM DLL loading & IClassFactory -> ZenTextService instantiation & unload
+    // 1. Verify COM DLL loading & IClassFactory -> LumingTextService instantiation & unload
     unsafe {
         let wide: Vec<u16> = tsf_dll
             .to_string_lossy()
@@ -213,13 +213,18 @@ fn e2e_server_pipe_and_com_dll() {
         let _ = FreeLibrary(hmod);
     }
 
-    // 2. Spawn real dist/ime_server.exe and exercise full IPC typing flow
+    // 2. Spawn real dist/Luming.exe (--background) with isolated APPDATA so user's personal scheme (e.g. Xiaohe) doesn't affect test
+    let iso_appdata = std::env::temp_dir().join("luming_e2e_appdata");
+    let _ = std::fs::remove_dir_all(&iso_appdata);
+    let _ = std::fs::create_dir_all(&iso_appdata);
     let mut child_guard = ChildGuard(Some(
         Command::new(&server_exe)
+            .arg("--background")
+            .env("APPDATA", &iso_appdata)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .expect("spawn ime_server.exe"),
+            .expect("spawn Luming.exe"),
     ));
 
     let mut pipe = connect_pipe_with_retry();
@@ -261,26 +266,21 @@ fn e2e_server_pipe_and_com_dll() {
         "vscode"
     );
 
-    // Shift tap mode toggle -> English mode passes through 'a'
+    // Shift tap mode toggle -> English mode predicts English words while keeping exact typed text as #1!
     match rpc(&mut pipe, &Request::ToggleMode { session_id: sid }) {
         Response::State(s) => assert!(!s.is_chinese),
         other => panic!("unexpected toggle resp: {other:?}"),
     }
-    match rpc(
-        &mut pipe,
-        &Request::KeyEvent {
-            session_id: sid,
-            vk: 'A' as u16,
-            ch: 'a' as u32,
-            modifiers: 0,
-            is_down: true,
-            is_test: true,
-        },
-    ) {
-        Response::State(s) => assert!(!s.eaten, "English mode must pass through keys"),
-        other => panic!("unexpected resp: {other:?}"),
-    }
-    // Toggle back to Chinese
+    assert_eq!(
+        type_ascii_and_commit(&mut pipe, sid, "hel", '2' as u16, '2'),
+        "hello"
+    );
+    assert_eq!(
+        type_ascii_and_commit(&mut pipe, sid, "myvar", 0x20, ' '),
+        "myvar "
+    );
+    // Wait past 180ms toggle debounce then toggle back to Chinese
+    thread::sleep(Duration::from_millis(200));
     match rpc(&mut pipe, &Request::ToggleMode { session_id: sid }) {
         Response::State(s) => assert!(s.is_chinese),
         other => panic!("unexpected toggle back resp: {other:?}"),

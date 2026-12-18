@@ -60,8 +60,8 @@ def inspect_pe(path, check_exports=False):
         if missing:
             raise SystemExit(f'ERROR: missing COM exports: {missing}')
 
-inspect_pe('dist/ime_tsf.dll', check_exports=True)
-inspect_pe('dist/ime_server.exe', check_exports=False)
+inspect_pe('dist/luming_tsf.dll', check_exports=True)
+inspect_pe('dist/Luming.exe', check_exports=False)
 print('PE verification PASSED.')
 "
     if ($LASTEXITCODE -ne 0) { throw "PE verification failed" }

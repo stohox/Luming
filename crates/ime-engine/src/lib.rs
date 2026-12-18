@@ -1,7 +1,8 @@
-//! Pure-Rust, zero-OS-dependency Pinyin input engine for ZenIME.
+//! Pure-Rust, zero-OS-dependency Pinyin input engine for 鹿鸣 Luming.
 
 pub mod decoder;
 pub mod dict;
+pub mod en_dict;
 pub mod scheme;
 pub mod session;
 pub mod syllable;

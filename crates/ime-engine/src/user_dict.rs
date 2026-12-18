@@ -117,7 +117,7 @@ impl UserDict {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut out = String::from("# ZenIME local user dictionary (pinyin\\tword\\tcount\\tlast_used)\n");
+        let mut out = String::from("# Luming IME local user dictionary (pinyin\\tword\\tcount\\tlast_used)\n");
         let mut keys: Vec<&String> = self.entries.keys().collect();
         keys.sort();
         for key in keys {

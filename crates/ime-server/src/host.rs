@@ -1,11 +1,12 @@
 //! Thread-safe host wrapping Dictionary, UserDict, Config, and per-client Sessions.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use ime_engine::{CandidateView, Dictionary, InputScheme, Session, UserDict};
 use ime_protocol::{KeyResponse, Request, Response};
 
-use crate::config::{find_base_dict, user_dict_path, Config};
+use crate::config::{find_base_dict, user_dict_path, Config, SkinId};
 
 #[derive(Debug, Clone)]
 pub struct UiSnapshot {
@@ -13,6 +14,7 @@ pub struct UiSnapshot {
     pub caret: (i32, i32, i32, i32),
     pub is_chinese: bool,
     pub scheme: InputScheme,
+    pub skin: SkinId,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +30,8 @@ pub struct EngineHost {
     pub global_is_chinese: bool,
     sessions: HashMap<u64, Session>,
     active_session: u64,
+    has_active_focus: bool,
+    last_toggle_at: Option<Instant>,
     caret: (i32, i32, i32, i32),
 }
 
@@ -47,6 +51,8 @@ impl EngineHost {
             global_is_chinese,
             sessions: HashMap::new(),
             active_session: 0,
+            has_active_focus: false,
+            last_toggle_at: None,
             caret: (300, 300, 2, 24),
         }
     }
@@ -66,14 +72,33 @@ impl EngineHost {
         }
     }
 
+    pub fn set_skin(&mut self, skin: SkinId) {
+        self.config.skin = skin;
+        let _ = self.config.save();
+    }
+
     pub fn toggle_global_mode(&mut self) {
+        self.last_toggle_at = Some(Instant::now());
         self.global_is_chinese = !self.global_is_chinese;
         for sess in self.sessions.values_mut() {
             sess.is_chinese = self.global_is_chinese;
-            if !self.global_is_chinese {
-                sess.clear_composition();
+            sess.clear_composition();
+        }
+    }
+
+    /// Debounced Shift-tap toggle invoked by the non-blocking keyboard observer.
+    /// Only toggles when Luming currently owns focus and not already toggled by TSF within 180ms.
+    pub fn toggle_from_shift_hook(&mut self) -> bool {
+        if !self.has_active_focus {
+            return false;
+        }
+        if let Some(t) = self.last_toggle_at {
+            if t.elapsed() < Duration::from_millis(180) {
+                return false;
             }
         }
+        self.toggle_global_mode();
+        true
     }
 
     pub fn snapshot(&self) -> UiSnapshot {
@@ -86,6 +111,7 @@ impl EngineHost {
             caret: self.caret,
             is_chinese: self.global_is_chinese,
             scheme: self.config.scheme,
+            skin: self.config.skin,
         }
     }
 
@@ -128,6 +154,9 @@ impl EngineHost {
             } => {
                 if focused {
                     self.active_session = session_id;
+                    self.has_active_focus = true;
+                } else if self.active_session == session_id {
+                    self.has_active_focus = false;
                 }
                 let page_size = self.config.page_size;
                 let global_cn = self.global_is_chinese;
@@ -141,6 +170,7 @@ impl EngineHost {
             }
             Request::ToggleMode { session_id } => {
                 self.active_session = session_id;
+                self.has_active_focus = true;
                 let page_size = self.config.page_size;
                 let global_cn = self.global_is_chinese;
                 let sess = self
@@ -148,6 +178,22 @@ impl EngineHost {
                     .entry(session_id)
                     .or_insert_with(|| Session::new(global_cn, page_size));
                 sess.is_chinese = global_cn;
+
+                let already_toggled = self
+                    .last_toggle_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+                if already_toggled {
+                    let resp = KeyResponse {
+                        eaten: false,
+                        preedit: sess.current_preedit(),
+                        commit_text: None,
+                        is_chinese: self.global_is_chinese,
+                        show_candidates: sess.is_composing(),
+                    };
+                    return (Response::State(resp), None);
+                }
+
+                self.last_toggle_at = Some(Instant::now());
                 let state = sess.toggle_mode();
                 self.global_is_chinese = state.is_chinese;
                 for s in self.sessions.values_mut() {
@@ -176,6 +222,7 @@ impl EngineHost {
                     );
                 }
                 self.active_session = session_id;
+                self.has_active_focus = true;
                 let page_size = self.config.page_size;
                 let global_cn = self.global_is_chinese;
                 let scheme = self.config.scheme;

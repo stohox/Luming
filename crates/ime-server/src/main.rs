@@ -1,10 +1,12 @@
-//! ZenIME background engine & minimalist Direct2D candidate UI server (`ime_server.exe`).
+//! 鹿鸣 Luming background engine, multi-skin Direct2D candidate UI & offline pad (`Luming.exe`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat_window;
 mod config;
 mod host;
 mod pipe_server;
+mod skin;
 mod ui;
 
 use std::sync::atomic::AtomicBool;
@@ -21,14 +23,20 @@ use windows::Win32::UI::HiDpi::{
 use crate::host::{EngineHost, ServerEvent};
 
 fn main() {
+    let background = std::env::args().any(|a| a == "--background" || a == "-b");
+
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
     // Enforce single running instance per user session.
-    let _mutex = unsafe { CreateMutexW(None, false, w!("Local\\ZenImeServerSingleton")) };
+    // If the user manually double-clicked Luming.exe while already running, wake its offline pad!
+    let _mutex = unsafe { CreateMutexW(None, false, w!("Local\\LumingImeServerSingleton")) };
     if unsafe { GetLastError() == ERROR_ALREADY_EXISTS } {
+        if !background {
+            ui::wake_existing_instance();
+        }
         unsafe {
             CoUninitialize();
         }
@@ -55,7 +63,7 @@ fn main() {
         },
     );
 
-    let _ = ui::attach_and_run_loop(hwnd, host, running);
+    let _ = ui::attach_and_run_loop(hwnd, host, running, !background);
 
     unsafe {
         CoUninitialize();

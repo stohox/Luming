@@ -1,4 +1,4 @@
-//! Thin Windows 64-bit TSF COM DLL (`ime_tsf.dll`) for ZenIME.
+//! Thin Windows 64-bit TSF COM DLL (`luming_tsf.dll`) for 鹿鸣 Luming.
 //! Exports standard COM in-proc server entry points (`DllMain`, `DllGetClassObject`,
 //! `DllCanUnloadNow`, `DllRegisterServer`, `DllUnregisterServer`).
 
@@ -20,8 +20,8 @@ use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
-use crate::guid::CLSID_ZEN_IME;
-use crate::text_service::ZenTextService;
+use crate::guid::CLSID_LUMING_IME;
+use crate::text_service::LumingTextService;
 
 static DLL_HMODULE: AtomicUsize = AtomicUsize::new(0);
 static OBJECT_COUNT: AtomicI32 = AtomicI32::new(0);
@@ -49,22 +49,22 @@ pub(crate) fn dll_path() -> Option<String> {
 }
 
 #[implement(IClassFactory)]
-struct ZenClassFactory;
+struct LumingClassFactory;
 
-impl ZenClassFactory {
+impl LumingClassFactory {
     fn new() -> Self {
         inc_object_count();
         Self
     }
 }
 
-impl Drop for ZenClassFactory {
+impl Drop for LumingClassFactory {
     fn drop(&mut self) {
         dec_object_count();
     }
 }
 
-impl IClassFactory_Impl for ZenClassFactory_Impl {
+impl IClassFactory_Impl for LumingClassFactory_Impl {
     fn CreateInstance(
         &self,
         punkouter: Option<&IUnknown>,
@@ -80,7 +80,7 @@ impl IClassFactory_Impl for ZenClassFactory_Impl {
         if punkouter.is_some() {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
-        let service: IUnknown = ZenTextService::new().into();
+        let service: IUnknown = LumingTextService::new().into();
         let hr = unsafe { service.query(riid, ppvobject) };
         if hr.is_ok() {
             Ok(())
@@ -126,10 +126,10 @@ pub extern "system" fn DllGetClassObject(
         }
         unsafe {
             *ppv = std::ptr::null_mut();
-            if *rclsid != CLSID_ZEN_IME {
+            if *rclsid != CLSID_LUMING_IME {
                 return CLASS_E_CLASSNOTAVAILABLE;
             }
-            let factory: IClassFactory = ZenClassFactory::new().into();
+            let factory: IClassFactory = LumingClassFactory::new().into();
             factory.query(riid, ppv)
         }
     })

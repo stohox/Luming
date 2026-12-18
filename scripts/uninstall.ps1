@@ -1,4 +1,4 @@
-# Uninstall and unregister ZenIME cleanly
+﻿# Uninstall and unregister 鹿鸣 Luming cleanly
 param(
     [switch]$PurgeUserData
 )
@@ -14,11 +14,11 @@ if (-not $isAdmin) {
     exit 0
 }
 
-$InstallDir = "C:\Program Files\ZenIme"
-$dstDll = Join-Path $InstallDir "ime_tsf.dll"
+$InstallDir = "C:\Program Files\Luming"
+$dstDll = Join-Path $InstallDir "luming_tsf.dll"
 
-Write-Host "[1/4] Stopping ime_server.exe..."
-Get-Process -Name "ime_server" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Write-Host "[1/4] Stopping Luming.exe..."
+Get-Process -Name "Luming","ime_server" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
 if (Test-Path $dstDll) {
@@ -27,6 +27,7 @@ if (Test-Path $dstDll) {
 }
 
 Write-Host "[3/4] Removing startup entry..."
+Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "LumingIME" -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ZenIME" -ErrorAction SilentlyContinue
 
 Write-Host "[4/4] Cleaning install directory..."
@@ -35,10 +36,10 @@ if (Test-Path $InstallDir) {
 }
 
 if ($PurgeUserData) {
-    $userDir = Join-Path $env:APPDATA "ZenIme"
+    $userDir = Join-Path $env:APPDATA "Luming"
     if (Test-Path $userDir) {
         Remove-Item -Recurse -Force $userDir
     }
 }
 
-Write-Host "ZenIME uninstalled. (Any loaded DLL handles will release after closing active apps or signing out.)"
+Write-Host "鹿鸣 Luming uninstalled. (Any loaded DLL handles will release after closing active apps or signing out.)"

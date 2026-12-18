@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardState, MapVirtualKeyW, ToUnicode, MAPVK_VK_TO_VSC, VK_CAPITAL,
-    VK_CONTROL, VK_LSHIFT, VK_MENU, VK_RSHIFT, VK_SHIFT,
+    VK_CONTROL, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
@@ -98,11 +98,11 @@ struct InnerState {
     ITfKeyEventSink,
     ITfCompositionSink
 )]
-pub struct ZenTextService {
+pub struct LumingTextService {
     inner: Rc<RefCell<InnerState>>,
 }
 
-impl ZenTextService {
+impl LumingTextService {
     pub fn new() -> Self {
         inc_object_count();
         Self {
@@ -119,7 +119,7 @@ impl ZenTextService {
     }
 }
 
-impl ZenTextService_Impl {
+impl LumingTextService_Impl {
     fn apply_response(&self, context: &ITfContext, resp: KeyResponse) {
         let client_id = self.inner.borrow().client_id;
         let sink: ITfCompositionSink = match unsafe { self.cast() } {
@@ -152,13 +152,13 @@ impl ZenTextService_Impl {
     }
 }
 
-impl Drop for ZenTextService {
+impl Drop for LumingTextService {
     fn drop(&mut self) {
         dec_object_count();
     }
 }
 
-impl ITfTextInputProcessor_Impl for ZenTextService_Impl {
+impl ITfTextInputProcessor_Impl for LumingTextService_Impl {
     fn Activate(&self, ptim: Option<&ITfThreadMgr>, tid: u32) -> Result<()> {
         self.ActivateEx(ptim, tid, 0)
     }
@@ -196,7 +196,7 @@ impl ITfTextInputProcessor_Impl for ZenTextService_Impl {
     }
 }
 
-impl ITfTextInputProcessorEx_Impl for ZenTextService_Impl {
+impl ITfTextInputProcessorEx_Impl for LumingTextService_Impl {
     fn ActivateEx(&self, ptim: Option<&ITfThreadMgr>, tid: u32, _dwflags: u32) -> Result<()> {
         let Some(tm) = ptim else {
             return Ok(());
@@ -219,11 +219,16 @@ impl ITfTextInputProcessorEx_Impl for ZenTextService_Impl {
                 let _ = ks.AdviseKeyEventSink(tid, &key_sink, true);
             }
         }
+        let session_id = self.inner.borrow().session_id;
+        let _ = self.inner.borrow_mut().pipe.send(&Request::FocusChange {
+            session_id,
+            focused: true,
+        });
         Ok(())
     }
 }
 
-impl ITfThreadMgrEventSink_Impl for ZenTextService_Impl {
+impl ITfThreadMgrEventSink_Impl for LumingTextService_Impl {
     fn OnInitDocumentMgr(&self, _pdim: Option<&ITfDocumentMgr>) -> Result<()> {
         Ok(())
     }
@@ -259,7 +264,7 @@ impl ITfThreadMgrEventSink_Impl for ZenTextService_Impl {
     }
 }
 
-impl ITfKeyEventSink_Impl for ZenTextService_Impl {
+impl ITfKeyEventSink_Impl for LumingTextService_Impl {
     fn OnSetFocus(&self, fforeground: BOOL) -> Result<()> {
         let session_id = self.inner.borrow().session_id;
         if !fforeground.as_bool() {
@@ -282,12 +287,25 @@ impl ITfKeyEventSink_Impl for ZenTextService_Impl {
         let mods = current_modifiers();
 
         if is_shift_vk(vk) {
-            if (mods & (MOD_CTRL | MOD_ALT)) == 0 {
-                self.inner.borrow_mut().shift_pending = true;
+            let win_down = unsafe {
+                ((GetKeyState(VK_LWIN.0 as i32) as u16) & 0x8000) != 0
+                    || ((GetKeyState(VK_RWIN.0 as i32) as u16) & 0x8000) != 0
+            };
+            let is_repeat = (lparam.0 & (1 << 30)) != 0;
+            if (mods & (MOD_CTRL | MOD_ALT)) == 0 && !win_down {
+                if !is_repeat {
+                    self.inner.borrow_mut().shift_pending = true;
+                }
             } else {
                 self.inner.borrow_mut().shift_pending = false;
             }
             return Ok(BOOL(0));
+        }
+
+        // Ctrl+Space backup toggle hotkey
+        if vk == VK_SPACE.0 && (mods & MOD_CTRL) != 0 && (mods & MOD_ALT) == 0 {
+            self.inner.borrow_mut().shift_pending = false;
+            return Ok(BOOL(1));
         }
 
         // Any non-shift key cancels pending Shift tap.
@@ -357,6 +375,20 @@ impl ITfKeyEventSink_Impl for ZenTextService_Impl {
         self.inner.borrow_mut().shift_pending = false;
 
         let mods = current_modifiers();
+        if vk == VK_SPACE.0 && (mods & MOD_CTRL) != 0 && (mods & MOD_ALT) == 0 {
+            let session_id = self.inner.borrow().session_id;
+            let resp = self
+                .inner
+                .borrow_mut()
+                .pipe
+                .send(&Request::ToggleMode { session_id });
+            if let Some(Response::State(state)) = resp {
+                if state.commit_text.is_some() || !state.preedit.is_empty() {
+                    self.apply_response(context, state);
+                }
+            }
+            return Ok(BOOL(1));
+        }
         let ch = vk_to_char(vk, lparam);
         let session_id = self.inner.borrow().session_id;
 
@@ -381,10 +413,34 @@ impl ITfKeyEventSink_Impl for ZenTextService_Impl {
 
     fn OnKeyUp(
         &self,
-        _pic: Option<&ITfContext>,
-        _wparam: WPARAM,
+        pic: Option<&ITfContext>,
+        wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
+        let vk = (wparam.0 & 0xFFFF) as u16;
+        if is_shift_vk(vk) {
+            let pending = {
+                let mut st = self.inner.borrow_mut();
+                let p = st.shift_pending;
+                st.shift_pending = false;
+                p
+            };
+            if pending {
+                let session_id = self.inner.borrow().session_id;
+                let resp = self
+                    .inner
+                    .borrow_mut()
+                    .pipe
+                    .send(&Request::ToggleMode { session_id });
+                if let Some(Response::State(state)) = resp {
+                    if state.commit_text.is_some() || !state.preedit.is_empty() {
+                        if let Some(ctx) = pic.cloned().or_else(|| self.get_focused_context()) {
+                            self.apply_response(&ctx, state);
+                        }
+                    }
+                }
+            }
+        }
         Ok(BOOL(0))
     }
 
@@ -397,7 +453,7 @@ impl ITfKeyEventSink_Impl for ZenTextService_Impl {
     }
 }
 
-impl ITfCompositionSink_Impl for ZenTextService_Impl {
+impl ITfCompositionSink_Impl for LumingTextService_Impl {
     fn OnCompositionTerminated(
         &self,
         _ecwrite: u32,

@@ -4,25 +4,25 @@ version = 4
 
 [[package]]
 name = "dict-builder"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ime-engine",
 ]
 
 [[package]]
 name = "ime-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ime-protocol",
 ]
 
 [[package]]
 name = "ime-protocol"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "ime-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ime-engine",
  "ime-protocol",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "ime-tsf"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ime-protocol",
  "windows",

@@ -7,18 +7,18 @@ try {
     cargo build --release -p ime-server
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
-    Get-Process -Name "ime_server" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process -Name "Luming","ime_server" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 200
 
-    $InstallDir = "C:\Program Files\ZenIme"
+    $InstallDir = "C:\Program Files\Luming"
     if (Test-Path $InstallDir) {
-        Copy-Item -Force "target\release\ime_server.exe" (Join-Path $InstallDir "ime_server.exe")
-        Start-Process -FilePath (Join-Path $InstallDir "ime_server.exe")
-        Write-Host "Hot-reloaded $InstallDir\ime_server.exe"
+        Copy-Item -Force "target\release\Luming.exe" (Join-Path $InstallDir "Luming.exe")
+        Start-Process -FilePath (Join-Path $InstallDir "Luming.exe")
+        Write-Host "Hot-reloaded $InstallDir\Luming.exe"
     } else {
-        Copy-Item -Force "target\release\ime_server.exe" "dist\ime_server.exe"
-        Start-Process -FilePath (Join-Path $Root "dist\ime_server.exe")
-        Write-Host "Hot-reloaded dist\ime_server.exe"
+        Copy-Item -Force "target\release\Luming.exe" "dist\Luming.exe"
+        Start-Process -FilePath (Join-Path $Root "dist\Luming.exe")
+        Write-Host "Hot-reloaded dist\Luming.exe"
     }
 } finally {
     Pop-Location

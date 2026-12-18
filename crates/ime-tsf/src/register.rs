@@ -19,7 +19,7 @@ use windows::Win32::UI::TextServices::{
 
 use crate::dll_path;
 use crate::guid::{
-    CLSID_STR, CLSID_ZEN_IME, DISPLAY_NAME, GUID_PROFILE_ZEN_IME, LANGID_ZH_CN, PROFILE_STR,
+    CLSID_STR, CLSID_LUMING_IME, DISPLAY_NAME, GUID_PROFILE_LUMING_IME, LANGID_ZH_CN, PROFILE_STR,
 };
 
 const ILOT_UNINSTALL: u32 = 0x0000_0001;
@@ -97,7 +97,7 @@ pub fn register_server() -> windows::core::HRESULT {
     let clsid_key = format!(r"CLSID\{CLSID_STR}");
     let inproc_key = format!(r"CLSID\{CLSID_STR}\InprocServer32");
 
-    if set_reg_sz(HKEY_CLASSES_ROOT, &clsid_key, None, "ZenIME Text Service").is_err() {
+    if set_reg_sz(HKEY_CLASSES_ROOT, &clsid_key, None, "Luming IME Text Service").is_err() {
         return E_FAIL;
     }
     if set_reg_sz(HKEY_CLASSES_ROOT, &inproc_key, None, &path).is_err() {
@@ -116,10 +116,17 @@ pub fn register_server() -> windows::core::HRESULT {
                 CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
             let desc: Vec<u16> = DISPLAY_NAME.encode_utf16().collect();
             let icon: Vec<u16> = path.encode_utf16().collect();
-            mgr.RegisterProfile(
-                &CLSID_ZEN_IME,
+            // Unregister any stale profile with the same GUID first so Windows refreshes display name & icon path.
+            let _ = mgr.UnregisterProfile(
+                &CLSID_LUMING_IME,
                 LANGID_ZH_CN,
-                &GUID_PROFILE_ZEN_IME,
+                &GUID_PROFILE_LUMING_IME,
+                0,
+            );
+            mgr.RegisterProfile(
+                &CLSID_LUMING_IME,
+                LANGID_ZH_CN,
+                &GUID_PROFILE_LUMING_IME,
                 &desc,
                 &icon,
                 0,
@@ -132,7 +139,7 @@ pub fn register_server() -> windows::core::HRESULT {
             let cat: ITfCategoryMgr =
                 CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
             for guid in CATEGORIES {
-                cat.RegisterCategory(&CLSID_ZEN_IME, guid, &CLSID_ZEN_IME)?;
+                cat.RegisterCategory(&CLSID_LUMING_IME, guid, &CLSID_LUMING_IME)?;
             }
             Ok(())
         })();
@@ -161,7 +168,7 @@ pub fn unregister_server() -> windows::core::HRESULT {
             CoCreateInstance::<_, ITfCategoryMgr>(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
         {
             for guid in CATEGORIES {
-                let _ = cat.UnregisterCategory(&CLSID_ZEN_IME, guid, &CLSID_ZEN_IME);
+                let _ = cat.UnregisterCategory(&CLSID_LUMING_IME, guid, &CLSID_LUMING_IME);
             }
         }
 
@@ -170,7 +177,7 @@ pub fn unregister_server() -> windows::core::HRESULT {
             None,
             CLSCTX_INPROC_SERVER,
         ) {
-            let _ = mgr.UnregisterProfile(&CLSID_ZEN_IME, LANGID_ZH_CN, &GUID_PROFILE_ZEN_IME, 0);
+            let _ = mgr.UnregisterProfile(&CLSID_LUMING_IME, LANGID_ZH_CN, &GUID_PROFILE_LUMING_IME, 0);
         }
 
         if need_uninit {
