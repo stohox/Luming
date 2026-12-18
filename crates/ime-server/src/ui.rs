@@ -77,6 +77,7 @@ const CMD_SCHEME_ZIRANMA: usize = 1004;
 const CMD_OPEN_DIR: usize = 1005;
 const CMD_RELOAD: usize = 1006;
 const CMD_EXIT: usize = 1007;
+const CMD_CHECK_UPDATE: usize = 1008;
 const CMD_SKIN_DEFAULT: usize = 1010;
 const CMD_SKIN_STAR_RAIL: usize = 1011;
 const CMD_SKIN_KNOCK_KNOCK: usize = 1012;
@@ -793,6 +794,8 @@ impl UiState {
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
             append_menu_item(hmenu, CMD_OPEN_DIR, "打开配置与词库目录", false);
             append_menu_item(hmenu, CMD_RELOAD, "重新加载配置", false);
+            let update_label = format!("检查更新…（当前 v{}）", crate::updater::CURRENT_VERSION);
+            append_menu_item(hmenu, CMD_CHECK_UPDATE, &update_label, false);
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
             append_menu_item(hmenu, CMD_EXIT, "退出 鹿鸣 Luming 服务", false);
 
@@ -877,6 +880,9 @@ impl UiState {
                 self.last_region_key = (0, 0, 255);
                 self.refresh_from_host();
                 chat_window::notify_skin_changed(self.chat_hwnd);
+            }
+            CMD_CHECK_UPDATE => {
+                crate::updater::spawn_manual_update_check();
             }
             CMD_EXIT => {
                 self.running.store(false, Ordering::SeqCst);

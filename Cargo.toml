@@ -6,15 +6,19 @@ members = [
     "crates/ime-server",
     "crates/ime-tsf",
     "tools/dict-builder",
+    "tools/luming-setup",
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 
 [workspace.dependencies]
 ime-protocol = { path = "crates/ime-protocol" }
 ime-engine = { path = "crates/ime-engine" }
+
+[profile.dev.build-override]
+opt-level = 2
 
 [profile.release]
 opt-level = 3

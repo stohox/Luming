@@ -35,28 +35,23 @@
 
 ## 下载与安装
 
-### 方式一：直接下载 Release 预编译包（推荐）
+### 方式一：图形化单文件安装程序（推荐）
 
-1. 前往 [Releases](https://github.com/stohox/Luming/releases) 下载最新版 `Luming-v1.0.0-win64.zip` 并解压。
-2. 双击目录中的 **`install.bat`**（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`），按提示通过 UAC 管理员确认完成注册。
-3. 按 `Win + Space`，选择 **`鹿鸣 Luming`** 即可开始打字！
-4. 如需卸载，双击 **`uninstall.bat`**（或运行 `scripts\uninstall.ps1`）。
+1. 前往 [Releases](https://github.com/stohox/Luming/releases/latest) 下载 **`Luming-Setup-v1.1.0-x64.exe`**。
+2. 直接双击运行（确认 UAC 权限），点击 **「一键安装」**，自动完成注册、UWP 权限配置与开机静默自启。
+3. 按 `Win + Space` 选择 **`鹿鸣 Luming`** 即可开始打字！
+4. **日后升级**：
+   - 平时 100% 零后台联网；右键任务栏托盘图标点击 **「检查更新…」** 可主动检查 GitHub 新版本并一键下载覆盖升级（完整保留个人词库与配置，自动处理被占用的 DLL 无需重启）。
+   - 也可直接下载新版 `Luming-Setup-v*.exe` 双击覆盖升级。
+5. **正规卸载**：直接在 Windows **「设置 → 应用 → 已安装的应用」** 中搜索 `鹿鸣 Luming` 卸载即可（默认保留个人词库与配置，可勾选一并清理）。
 
 ### 方式二：从源码自行构建
 
-1. **构建产物**（将在 `dist/` 生成 `luming_tsf.dll`、`Luming.exe`、`base.dict`）：
+1. **构建核心产物与单文件安装程序**（将在 `dist/` 生成 `luming_tsf.dll`、`Luming.exe`、`base.dict` 与 `Luming-Setup-v1.1.0-x64.exe`）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\build-dist.ps1
    ```
-2. **安装并注册到系统**（会请求 UAC 管理员权限执行 `regsvr32` 并配置 UWP 权限）：
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
-   ```
-3. **切换到 鹿鸣 Luming**：按 `Win + Space`，选择 **`鹿鸣 Luming`** 即可开始打字！
-4. **卸载**：
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1
-   ```
+2. **安装并注册**：双击 `dist\Luming-Setup-v1.1.0-x64.exe`（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`）。
 
 ## 配置与数据目录
 

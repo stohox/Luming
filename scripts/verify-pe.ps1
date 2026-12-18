@@ -60,8 +60,11 @@ def inspect_pe(path, check_exports=False):
         if missing:
             raise SystemExit(f'ERROR: missing COM exports: {missing}')
 
+import glob
 inspect_pe('dist/luming_tsf.dll', check_exports=True)
 inspect_pe('dist/Luming.exe', check_exports=False)
+for setup in sorted(glob.glob('dist/Luming-Setup-v*-x64.exe')):
+    inspect_pe(setup, check_exports=False)
 print('PE verification PASSED.')
 "
     if ($LASTEXITCODE -ne 0) { throw "PE verification failed" }

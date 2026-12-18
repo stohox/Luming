@@ -8,6 +8,7 @@ mod host;
 mod pipe_server;
 mod skin;
 mod ui;
+mod updater;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
