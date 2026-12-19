@@ -1,7 +1,7 @@
 //! Pure-Rust local user frequency and self-made phrase store (`user_dict.tsv`).
 //! Zero C dependencies, atomic write-and-rename persistence, 100% offline.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,11 +14,26 @@ pub struct UserWord {
     pub last_used: u64,
 }
 
+/// A removal that can be undone while the candidate window is still open.
+#[derive(Debug, Clone)]
+struct ForgotEntry {
+    key: String,
+    text: String,
+    word: Option<UserWord>,
+    newly_blocked: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct UserDict {
     path: Option<PathBuf>,
     entries: HashMap<String, Vec<UserWord>>,
     dirty: bool,
+    /// `pinyin_key -> words` the user explicitly pinned to the top.
+    /// Nested maps keep decoder lookups allocation-free on the hot path.
+    pinned: HashMap<String, HashSet<String>>,
+    /// `pinyin_key -> words` removed with Ctrl+digit; never shown again.
+    blocked: HashMap<String, HashSet<String>>,
+    last_forgot: Option<ForgotEntry>,
 }
 
 fn now_secs() -> u64 {
@@ -38,6 +53,9 @@ impl UserDict {
             path: Some(path.clone()),
             entries: HashMap::new(),
             dirty: false,
+            pinned: HashMap::new(),
+            blocked: HashMap::new(),
+            last_forgot: None,
         };
         if let Ok(text) = fs::read_to_string(&path) {
             for line in text.lines() {
@@ -66,6 +84,10 @@ impl UserDict {
                     });
             }
         }
+        if let Some(dir) = path.parent() {
+            dict.pinned = load_pair_set(&dir.join("pinned.tsv"));
+            dict.blocked = load_pair_set(&dir.join("blocked.tsv"));
+        }
         dict
     }
 
@@ -74,6 +96,10 @@ impl UserDict {
         let word = word.trim();
         if py.is_empty() || word.is_empty() {
             return;
+        }
+        // An explicit selection means the user wants this word: lift any removal.
+        if let Some(words) = self.blocked.get_mut(py) {
+            words.remove(word);
         }
         let ts = now_secs();
         let list = self.entries.entry(py.to_string()).or_default();
@@ -106,6 +132,93 @@ impl UserDict {
             .unwrap_or(0)
     }
 
+    pub fn is_pinned(&self, pinyin_key: &str, word: &str) -> bool {
+        self.pinned
+            .get(pinyin_key)
+            .is_some_and(|words| words.contains(word))
+    }
+
+    pub fn is_blocked(&self, pinyin_key: &str, word: &str) -> bool {
+        self.blocked
+            .get(pinyin_key)
+            .is_some_and(|words| words.contains(word))
+    }
+
+    /// Pin a candidate to #1, or unpin it when it is already pinned.
+    /// Returns the new pinned state.
+    pub fn toggle_pin(&mut self, pinyin_key: &str, word: &str) -> bool {
+        let key = pinyin_key.trim();
+        let word = word.trim();
+        if key.is_empty() || word.is_empty() {
+            return false;
+        }
+        if let Some(words) = self.blocked.get_mut(key) {
+            words.remove(word);
+        }
+        let words = self.pinned.entry(key.to_string()).or_default();
+        let now_pinned = !words.remove(word);
+        if now_pinned {
+            words.insert(word.to_string());
+        }
+        self.dirty = true;
+        now_pinned
+    }
+
+    /// Remove a candidate: drops the learned user word (if any) and blocks the
+    /// pair so dictionary words stay gone too. The removal can be undone once.
+    pub fn remove_candidate(&mut self, pinyin_key: &str, word: &str) -> bool {
+        let key = pinyin_key.trim();
+        let text = word.trim();
+        if key.is_empty() || text.is_empty() {
+            return false;
+        }
+        let existing = self.entries.get_mut(key).and_then(|list| {
+            list.iter()
+                .position(|u| u.word == text)
+                .map(|pos| list.remove(pos))
+        });
+        let newly_blocked = self
+            .blocked
+            .entry(key.to_string())
+            .or_default()
+            .insert(text.to_string());
+        if existing.is_none() && !newly_blocked {
+            return false;
+        }
+        if let Some(words) = self.pinned.get_mut(key) {
+            words.remove(text);
+        }
+        self.last_forgot = Some(ForgotEntry {
+            key: key.to_string(),
+            text: text.to_string(),
+            word: existing,
+            newly_blocked,
+        });
+        self.dirty = true;
+        true
+    }
+
+    /// Undo the most recent Ctrl+digit removal (restores the learned count).
+    pub fn undo_last_removal(&mut self) -> bool {
+        let Some(forgot) = self.last_forgot.take() else {
+            return false;
+        };
+        if forgot.newly_blocked {
+            if let Some(words) = self.blocked.get_mut(&forgot.key) {
+                words.remove(&forgot.text);
+            }
+        }
+        if let Some(word) = forgot.word {
+            let list = self.entries.entry(forgot.key.clone()).or_default();
+            if !list.iter().any(|u| u.word == forgot.text) {
+                list.push(word);
+                list.sort_by(|a, b| b.count.cmp(&a.count).then(b.last_used.cmp(&a.last_used)));
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
     pub fn save_if_dirty(&mut self) -> io::Result<()> {
         if !self.dirty {
             return Ok(());
@@ -134,9 +247,65 @@ impl UserDict {
             let _ = fs::remove_file(path);
         }
         fs::rename(&tmp, path)?;
+        if let Some(dir) = path.parent() {
+            write_pair_set(
+                &dir.join("pinned.tsv"),
+                &self.pinned,
+                "# Luming IME pinned candidates (pinyin\\tword). Ctrl+0 toggles.",
+            )?;
+            write_pair_set(
+                &dir.join("blocked.tsv"),
+                &self.blocked,
+                "# Luming IME removed candidates (pinyin\\tword). Ctrl+digit removes.",
+            )?;
+        }
         self.dirty = false;
         Ok(())
     }
+}
+
+fn load_pair_set(path: &Path) -> HashMap<String, HashSet<String>> {
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    if let Ok(text) = fs::read_to_string(path) {
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.splitn(2, '\t');
+            let (Some(key), Some(word)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if !key.is_empty() && !word.is_empty() {
+                out.entry(key.to_string()).or_default().insert(word.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn write_pair_set(
+    path: &Path,
+    set: &HashMap<String, HashSet<String>>,
+    header: &str,
+) -> io::Result<()> {
+    let mut keys: Vec<&String> = set.keys().collect();
+    keys.sort();
+    let mut out = String::from(header);
+    out.push('\n');
+    for key in keys {
+        let mut words: Vec<&String> = set[key].iter().collect();
+        words.sort();
+        for word in words {
+            out.push_str(&format!("{key}\t{word}\n"));
+        }
+    }
+    let tmp = tmp_path(path);
+    fs::write(&tmp, out)?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path)
 }
 
 fn tmp_path(path: &Path) -> PathBuf {

@@ -5,6 +5,7 @@ use ime_protocol::{KeyResponse, MOD_ALT, MOD_CAPS, MOD_CTRL, MOD_SHIFT};
 use crate::decoder::{decode, Candidate};
 use crate::dict::Dictionary;
 use crate::en_dict::suggest_english;
+use crate::phrases::PhraseBook;
 use crate::scheme::InputScheme;
 use crate::user_dict::UserDict;
 
@@ -39,6 +40,8 @@ pub struct CandidateView {
 pub struct Session {
     pub is_chinese: bool,
     pub page_size: usize,
+    /// Quick phrases are copied into each session by the host (cheap, user-sized).
+    pub phrases: PhraseBook,
     locked_segments: Vec<(String, String, String)>, // (raw_chunk, text, pinyin_key)
     raw_remaining: String,
     preedit_tail: String,
@@ -60,6 +63,7 @@ impl Session {
         Self {
             is_chinese,
             page_size: page_size.clamp(3, 9),
+            phrases: PhraseBook::in_memory(),
             locked_segments: Vec::new(),
             raw_remaining: String::new(),
             preedit_tail: String::new(),
@@ -73,6 +77,35 @@ impl Session {
 
     pub fn is_composing(&self) -> bool {
         !self.raw_remaining.is_empty() || !self.locked_segments.is_empty()
+    }
+
+    fn calc_mode(&self) -> bool {
+        self.is_chinese
+            && self.locked_segments.is_empty()
+            && crate::calc::is_calc_input(&self.raw_remaining)
+    }
+
+    /// Raw ASCII URL/email/path input: once a separator is accepted, keep the
+    /// text verbatim instead of decoding it as pinyin or mapping punctuation.
+    fn ascii_passthrough(&self) -> bool {
+        self.is_chinese
+            && self.locked_segments.is_empty()
+            && !self.raw_remaining.is_empty()
+            && self.raw_remaining.is_ascii()
+            && !crate::calc::is_calc_input(&self.raw_remaining)
+            && self
+                .raw_remaining
+                .bytes()
+                .any(|b| matches!(b, b'@' | b'.' | b'/' | b':'))
+    }
+
+    fn can_start_ascii_passthrough(&self, trigger: char) -> bool {
+        self.is_chinese
+            && self.locked_segments.is_empty()
+            && !self.raw_remaining.is_empty()
+            && self.raw_remaining.bytes().all(|b| b.is_ascii_alphanumeric())
+            && (trigger == '@'
+                || !crate::syllable::has_full_syllable_path(&self.raw_remaining))
     }
 
     pub fn clear_composition(&mut self) {
@@ -154,8 +187,19 @@ impl Session {
 
     /// Pure read-only check (`is_test = true`): will this key be eaten by the IME?
     pub fn test_key(&self, vk: u16, ch: u32, modifiers: u8) -> bool {
-        // Never intercept Ctrl/Alt shortcuts!
-        if (modifiers & (MOD_CTRL | MOD_ALT)) != 0 {
+        // Never intercept Alt shortcuts, and only take Ctrl for candidate editing.
+        if (modifiers & MOD_ALT) != 0 {
+            return false;
+        }
+        if (modifiers & MOD_CTRL) != 0 {
+            if self.is_chinese && self.is_composing() {
+                if vk == VK_BACK {
+                    return true; // undo last candidate removal
+                }
+                if let Some(d) = ctrl_digit(vk, ch) {
+                    return d == 0 || d <= self.page_size;
+                }
+            }
             return false;
         }
         // CapsLock on (when not composing): pass through everything directly.
@@ -213,6 +257,20 @@ impl Session {
         }
 
         if self.is_composing() {
+            if self.ascii_passthrough() {
+                if matches!(vk, VK_BACK | VK_RETURN | VK_ESCAPE | VK_SPACE) {
+                    return true;
+                }
+                return c.is_some_and(|ch| ch.is_ascii() && !ch.is_control());
+            }
+            // Calculator: digits and operators extend the expression instead of
+            // selecting candidates or turning pages.
+            if self.calc_mode() {
+                if matches!(vk, VK_BACK | VK_RETURN | VK_ESCAPE | VK_SPACE) {
+                    return true;
+                }
+                return c.is_some_and(crate::calc::is_calc_char);
+            }
             // While composing in Chinese, eat letters, digits 1..=page_size, navigation, Space, Enter, Esc, Backspace, punctuation.
             if matches!(
                 vk,
@@ -233,8 +291,16 @@ impl Session {
                 return true;
             }
             if let Some(ch_val) = c {
+                if matches!(ch_val, '@' | '.' | '/' | ':')
+                    && self.can_start_ascii_passthrough(ch_val)
+                {
+                    return true;
+                }
                 if ch_val.is_ascii_lowercase() || ch_val == '\'' {
                     return true;
+                }
+                if self.is_chinese && self.raw_remaining == "v" && ch_val.is_ascii_digit() {
+                    return true; // start `v0.5` style calculator input
                 }
                 if ch_val.is_ascii_digit() {
                     let d = (ch_val as u8 - b'0') as usize;
@@ -295,6 +361,15 @@ impl Session {
 
         let c = char::from_u32(ch);
 
+        // --- Candidate editing: Ctrl+digit removes, Ctrl+0 pins, Ctrl+Backspace undoes ---
+        if self.is_chinese
+            && self.is_composing()
+            && (modifiers & MOD_CTRL) != 0
+            && (modifiers & MOD_ALT) == 0
+        {
+            return self.handle_candidate_edit(vk, c, scheme, dict, user_dict);
+        }
+
         // --- Not composing yet ---
         if !self.is_composing() {
             if let Some(ch_val) = c {
@@ -319,6 +394,28 @@ impl Session {
         }
 
         // --- Actively composing ---
+        if self.ascii_passthrough() {
+            if let Some(ch_val) = c {
+                if ch_val.is_ascii()
+                    && !ch_val.is_control()
+                    && ch_val != ' '
+                    && self.raw_remaining.len() < 128
+                {
+                    self.raw_remaining.push(ch_val);
+                    self.refresh(scheme, dict, user_dict);
+                    return self.state_response(true, None);
+                }
+            }
+        }
+        if self.calc_mode() {
+            if let Some(ch_val) = c {
+                if crate::calc::is_calc_char(ch_val) && self.raw_remaining.len() < 64 {
+                    self.raw_remaining.push(ch_val);
+                    self.refresh(scheme, dict, user_dict);
+                    return self.state_response(true, None);
+                }
+            }
+        }
         match vk {
             VK_ESCAPE => {
                 self.clear_composition();
@@ -394,12 +491,51 @@ impl Session {
                 return self.state_response(true, None);
             }
             if ch_val.is_ascii_digit() {
+                // `v` + digit starts the calculator rather than selecting #1.
+                if self.is_chinese && self.raw_remaining == "v" {
+                    self.raw_remaining.push(ch_val);
+                    self.refresh(scheme, dict, user_dict);
+                    return self.state_response(true, None);
+                }
                 let d = (ch_val as u8 - b'0') as usize;
                 if (1..=self.page_size).contains(&d) {
                     let page_start = (self.selected_idx / self.page_size) * self.page_size;
                     let target = page_start + (d - 1);
                     let commit = self.select_index(target, scheme, dict, user_dict);
                     return self.state_response(true, commit);
+                }
+            }
+            if matches!(ch_val, '@' | '.' | '/' | ':')
+                && self.can_start_ascii_passthrough(ch_val)
+                && self.raw_remaining.len() < 128
+            {
+                self.raw_remaining.push(ch_val);
+                self.refresh(scheme, dict, user_dict);
+                return self.state_response(true, None);
+            }
+            // 以词定字: `[` takes the first character of the highlighted word,
+            // `]` takes the last one. This is an explicit choice, so it trains.
+            if self.is_chinese && matches!(ch_val, '[' | ']') && !self.candidates.is_empty() {
+                if let Some(cand) = self.candidates.get(self.selected_idx).cloned() {
+                    let picked = if ch_val == '[' {
+                        cand.text.chars().next()
+                    } else {
+                        cand.text.chars().next_back()
+                    };
+                    if let Some(picked) = picked {
+                        let mut committed = String::new();
+                        for (_, text, _) in &self.locked_segments {
+                            committed.push_str(text);
+                        }
+                        committed.push(picked);
+                        if !cand.pinyin_key.is_empty() {
+                            user_dict.record(&cand.pinyin_key, &cand.text);
+                            let _ = user_dict.save_if_dirty();
+                        }
+                        self.clear_composition();
+                        self.last_committed_char = Some(picked);
+                        return self.state_response(true, Some(committed));
+                    }
                 }
             }
             // Punctuation while composing:
@@ -412,7 +548,7 @@ impl Session {
             }
             if self.is_chinese {
                 if let Some(punc) = self.consume_punctuation(ch_val) {
-                    let mut committed = self.commit_best_remaining(user_dict);
+                    let mut committed = self.commit_best_remaining();
                     committed.push_str(&punc);
                     self.last_committed_char = committed.chars().last();
                     return self.state_response(true, Some(committed));
@@ -421,6 +557,46 @@ impl Session {
         }
 
         self.state_response(false, None)
+    }
+
+    /// Ctrl+1..9 removes that visible candidate (user word or dictionary word),
+    /// Ctrl+0 pins/unpins the highlighted one, Ctrl+Backspace undoes the removal.
+    fn handle_candidate_edit(
+        &mut self,
+        vk: u16,
+        ch: Option<char>,
+        scheme: InputScheme,
+        dict: &Dictionary,
+        user_dict: &mut UserDict,
+    ) -> KeyResponse {
+        let mut changed = false;
+        if vk == VK_BACK {
+            changed = user_dict.undo_last_removal();
+        } else if let Some(d) = ctrl_digit(vk, ch.map(|c| c as u32).unwrap_or(0)) {
+            let idx = if d == 0 {
+                Some(self.selected_idx)
+            } else if d <= self.page_size {
+                let page_start = (self.selected_idx / self.page_size) * self.page_size;
+                Some(page_start + d - 1)
+            } else {
+                None
+            };
+            if let Some(cand) = idx.and_then(|i| self.candidates.get(i)).cloned() {
+                if d == 0 {
+                    if !cand.pinyin_key.is_empty() && !cand.text.is_empty() {
+                        user_dict.toggle_pin(&cand.pinyin_key, &cand.text);
+                        changed = true;
+                    }
+                } else {
+                    changed = user_dict.remove_candidate(&cand.pinyin_key, &cand.text);
+                }
+            }
+        }
+        if changed {
+            let _ = user_dict.save_if_dirty();
+            self.refresh(scheme, dict, user_dict);
+        }
+        self.state_response(true, None)
     }
 
     fn next_page(&mut self) {
@@ -446,9 +622,54 @@ impl Session {
             self.selected_idx = 0;
             return;
         }
+        if self.calc_mode() {
+            self.preedit_tail = self.raw_remaining.clone();
+            let (result, expr) = crate::calc::evaluate_input(&self.raw_remaining);
+            let mut candidates = Vec::new();
+            for text in result.into_iter().chain(std::iter::once(expr)) {
+                if !text.is_empty() && !candidates.iter().any(|c: &Candidate| c.text == text) {
+                    candidates.push(Candidate {
+                        text,
+                        consumed_raw: self.raw_remaining.len(),
+                        pinyin_key: String::new(),
+                    });
+                }
+            }
+            self.candidates = candidates;
+            self.selected_idx = 0;
+            return;
+        }
+        if self.ascii_passthrough() {
+            self.preedit_tail = self.raw_remaining.clone();
+            self.candidates = vec![Candidate {
+                text: self.raw_remaining.clone(),
+                consumed_raw: self.raw_remaining.len(),
+                pinyin_key: String::new(),
+            }];
+            self.selected_idx = 0;
+            return;
+        }
         let res = decode(&self.raw_remaining, scheme, dict, user_dict, 50);
         self.preedit_tail = res.preedit_display;
-        self.candidates = res.candidates;
+        // Exact quick-phrase codes outrank decoded pinyin candidates. They carry
+        // no pinyin key, so accepting one never pollutes frequency learning.
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut candidates = Vec::new();
+        for text in self.phrases.lookup(&self.raw_remaining) {
+            if seen.insert(text.clone()) {
+                candidates.push(Candidate {
+                    text,
+                    consumed_raw: self.raw_remaining.len(),
+                    pinyin_key: String::new(),
+                });
+            }
+        }
+        for cand in res.candidates {
+            if seen.insert(cand.text.clone()) {
+                candidates.push(cand);
+            }
+        }
+        self.candidates = candidates;
         self.selected_idx = 0;
     }
 
@@ -460,7 +681,7 @@ impl Session {
         user_dict: &mut UserDict,
     ) -> Option<String> {
         let Some(cand) = self.candidates.get(idx).cloned() else {
-            let text = self.commit_best_remaining(user_dict);
+            let text = self.commit_best_remaining();
             return if text.is_empty() { None } else { Some(text) };
         };
 
@@ -472,7 +693,11 @@ impl Session {
             .push((raw_chunk, cand.text.clone(), cand.pinyin_key.clone()));
 
         if rest.is_empty() {
-            // Full commit! Record both individual segment and whole assembled phrase in user_dict.
+            // Frequency learning reflects an EXPLICIT choice only: picking a
+            // non-default candidate (digit key, or Space after arrow navigation).
+            // Accepting the default #1 is not a preference signal, otherwise a
+            // wrong #1 keeps teaching itself and locks out the word the user wants.
+            let learn = idx > 0;
             let mut full_text = String::new();
             let mut full_py = Vec::new();
             for (_, text, py) in &self.locked_segments {
@@ -481,14 +706,16 @@ impl Session {
                     full_py.push(py.as_str());
                 }
             }
-            if !cand.pinyin_key.is_empty() {
-                user_dict.record(&cand.pinyin_key, &cand.text);
+            if learn {
+                if !cand.pinyin_key.is_empty() {
+                    user_dict.record(&cand.pinyin_key, &cand.text);
+                }
+                if self.locked_segments.len() > 1 && !full_py.is_empty() {
+                    let joined_py = full_py.join(" ");
+                    user_dict.record(&joined_py, &full_text);
+                }
+                let _ = user_dict.save_if_dirty();
             }
-            if self.locked_segments.len() > 1 && !full_py.is_empty() {
-                let joined_py = full_py.join(" ");
-                user_dict.record(&joined_py, &full_text);
-            }
-            let _ = user_dict.save_if_dirty();
             self.clear_composition();
             self.last_committed_char = full_text.chars().last();
             Some(full_text)
@@ -499,26 +726,17 @@ impl Session {
         }
     }
 
-    fn commit_best_remaining(&mut self, user_dict: &mut UserDict) -> String {
+    /// Implicit commit (punctuation, focus change, mode toggle). Deliberately
+    /// does NOT touch the user dictionary: no explicit word choice was made.
+    fn commit_best_remaining(&mut self) -> String {
         let mut full = String::new();
-        let mut full_py = Vec::new();
-        for (_, text, py) in &self.locked_segments {
+        for (_, text, _) in &self.locked_segments {
             full.push_str(text);
-            if !py.is_empty() {
-                full_py.push(py.as_str());
-            }
         }
         if let Some(top) = self.candidates.first() {
             full.push_str(&top.text);
-            if !top.pinyin_key.is_empty() {
-                full_py.push(top.pinyin_key.as_str());
-            }
         } else {
             full.push_str(&self.raw_remaining);
-        }
-        if !full_py.is_empty() {
-            user_dict.record(&full_py.join(" "), &full);
-            let _ = user_dict.save_if_dirty();
         }
         self.clear_composition();
         full
@@ -581,6 +799,20 @@ impl Session {
             is_chinese: self.is_chinese,
             show_candidates: self.is_composing(),
         }
+    }
+}
+
+/// Digit for Ctrl+candidate-editing, tolerant of `ch = 0` under Ctrl on Windows.
+fn ctrl_digit(vk: u16, ch: u32) -> Option<usize> {
+    if let Some(c) = char::from_u32(ch) {
+        if c.is_ascii_digit() {
+            return Some(c as usize - '0' as usize);
+        }
+    }
+    match vk {
+        0x30..=0x39 => Some((vk - 0x30) as usize),
+        0x60..=0x69 => Some((vk - 0x60) as usize), // numpad
+        _ => None,
     }
 }
 
@@ -658,6 +890,208 @@ mod tests {
         // Digit then period -> pass through halfwidth `.`
         sess.handle_key('3' as u16, '3' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
         assert!(!sess.test_key(VK_OEM_PERIOD, '.' as u32, 0));
+    }
+
+    fn type_pinyin(sess: &mut Session, dict: &Dictionary, user: &mut UserDict, raw: &str) {
+        for c in raw.chars() {
+            sess.handle_key(
+                c.to_ascii_uppercase() as u16,
+                c as u32,
+                0,
+                InputScheme::FullPinyin,
+                dict,
+                user,
+            );
+        }
+    }
+
+    #[test]
+    fn only_explicit_candidate_selection_trains_frequency() {
+        let dict = Dictionary::built_in_fallback();
+        let mut user = UserDict::in_memory();
+        let mut sess = Session::new(true, 5);
+
+        // Accepting the default #1 is not a preference signal.
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        let r = sess.handle_key(VK_SPACE, ' ' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("你好"));
+        assert!(user.lookup("ni hao").is_empty(), "default commit must not train");
+
+        // Implicit commit via punctuation must not train either.
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        let r = sess.handle_key(VK_OEM_COMMA, ',' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("你好，"));
+        assert!(user.lookup("ni hao").is_empty(), "implicit commit must not train");
+
+        // Explicitly picking #2 trains that word...
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        let view = sess.candidate_view().expect("candidates should show");
+        let idx = view.page_items.iter().position(|w| w == "拟好").expect("拟好 should be listed");
+        let d = (b'1' + idx as u8) as char;
+        let r = sess.handle_key(d as u16, d as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("拟好"));
+        assert_eq!(user.count_for("ni hao", "拟好"), 1);
+
+        // ...so next time it is the new #1 (until it reaches the top).
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        assert_eq!(sess.candidate_view().expect("candidates").page_items[0], "拟好");
+
+        // Once at #1, accepting it again does not inflate its count.
+        let r = sess.handle_key(VK_SPACE, ' ' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("拟好"));
+        assert_eq!(user.count_for("ni hao", "拟好"), 1);
+    }
+
+    #[test]
+    fn ctrl_edits_remove_pin_and_undo_candidates() {
+        let dict = Dictionary::built_in_fallback();
+        let mut user = UserDict::in_memory();
+        let mut sess = Session::new(true, 5);
+
+        for _ in 0..7 {
+            user.record("ni ha o", "你哈哦");
+        }
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        let view = sess.candidate_view().expect("candidates");
+        let pos = view
+            .page_items
+            .iter()
+            .position(|w| w == "你哈哦")
+            .expect("mis-learned word should be listed");
+        let d = (b'1' + pos as u8) as char;
+
+        // Ordinary application shortcuts still pass through while composing.
+        assert!(!sess.test_key('C' as u16, 'c' as u32, MOD_CTRL));
+        assert!(sess.test_key(d as u16, d as u32, MOD_CTRL));
+
+        let r = sess.handle_key(d as u16, d as u32, MOD_CTRL, InputScheme::FullPinyin, &dict, &mut user);
+        assert!(r.eaten);
+        assert!(r.commit_text.is_none());
+        assert!(user.lookup("ni ha o").is_empty(), "user word must be deleted");
+        assert!(user.is_blocked("ni ha o", "你哈哦"));
+        assert!(!sess
+            .candidate_view()
+            .expect("candidates")
+            .page_items
+            .iter()
+            .any(|w| w == "你哈哦"));
+
+        // Ctrl+Backspace undoes the removal with its learned count intact.
+        let r = sess.handle_key(VK_BACK, 0, MOD_CTRL, InputScheme::FullPinyin, &dict, &mut user);
+        assert!(r.eaten);
+        assert_eq!(user.count_for("ni ha o", "你哈哦"), 7);
+        assert!(!user.is_blocked("ni ha o", "你哈哦"));
+
+        // Navigate to 拟好 and pin it with Ctrl+0; it becomes #1 right away.
+        let mut fresh = Session::new(true, 5);
+        type_pinyin(&mut fresh, &dict, &mut user, "nihao");
+        let view = fresh.candidate_view().expect("candidates");
+        let pos = view.page_items.iter().position(|w| w == "拟好").unwrap();
+        for _ in 0..pos {
+            fresh.handle_key(VK_DOWN, 0, 0, InputScheme::FullPinyin, &dict, &mut user);
+        }
+        fresh.handle_key('0' as u16, '0' as u32, MOD_CTRL, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(fresh.candidate_view().expect("candidates").page_items[0], "拟好");
+        assert!(user.is_pinned("ni hao", "拟好"));
+    }
+
+    #[test]
+    fn quick_phrases_outrank_pinyin_and_never_train() {
+        let dict = Dictionary::built_in_fallback();
+        let mut user = UserDict::in_memory();
+        let mut sess = Session::new(true, 5);
+        sess.phrases.insert("nihao", "你好，我是自定义短语");
+        sess.phrases.set_dynamic("rq", vec!["2026-12-19".into(), "2026年12月19日".into()]);
+
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        assert_eq!(
+            sess.candidate_view().expect("candidates").page_items[0],
+            "你好，我是自定义短语"
+        );
+        let r = sess.handle_key(VK_SPACE, ' ' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("你好，我是自定义短语"));
+        assert!(user.lookup("ni hao").is_empty(), "quick phrases must not train");
+
+        type_pinyin(&mut sess, &dict, &mut user, "rq");
+        let view = sess.candidate_view().expect("date candidates");
+        assert_eq!(view.page_items[0], "2026-12-19");
+        assert_eq!(view.page_items[1], "2026年12月19日");
+        let r = sess.handle_key(VK_SPACE, ' ' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("2026-12-19"));
+    }
+
+    #[test]
+    fn v_calculator_commits_result_without_learning() {
+        let dict = Dictionary::built_in_fallback();
+        let mut user = UserDict::in_memory();
+        let mut sess = Session::new(true, 5);
+
+        type_pinyin(&mut sess, &dict, &mut user, "v1+2*3");
+        assert_eq!(sess.current_preedit(), "v1+2*3");
+        assert_eq!(sess.candidate_view().expect("calc candidates").page_items[0], "7");
+        let r = sess.handle_key(VK_SPACE, ' ' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("7"));
+        assert!(!sess.is_composing());
+
+        type_pinyin(&mut sess, &dict, &mut user, "v0.5*2");
+        assert_eq!(sess.candidate_view().expect("calc candidates").page_items[0], "1");
+        let r = sess.handle_key(VK_SPACE, ' ' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("1"));
+
+        // A normal digit after pinyin still selects a candidate, not arithmetic.
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        let r = sess.handle_key('1' as u16, '1' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("你好"));
+    }
+
+    #[test]
+    fn brackets_pick_single_char_from_word() {
+        let dict = Dictionary::built_in_fallback();
+        let mut user = UserDict::in_memory();
+        let mut sess = Session::new(true, 5);
+
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        let r = sess.handle_key(0xDB, '[' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("你"));
+        assert_eq!(user.count_for("ni hao", "你好"), 1, "以词定字是显式选词");
+
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        let r = sess.handle_key(0xDD, ']' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("好"));
+
+        // Outside composition the keys keep their normal Chinese punctuation.
+        let r = sess.handle_key(0xDB, '[' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("【"));
+    }
+
+    #[test]
+    fn urls_and_emails_pass_through_without_chinese_punctuation() {
+        let dict = Dictionary::built_in_fallback();
+        let mut user = UserDict::in_memory();
+        let mut sess = Session::new(true, 5);
+
+        // `github` cannot be covered by pinyin syllables, so `.` continues a URL.
+        type_pinyin(&mut sess, &dict, &mut user, "github");
+        assert!(sess.test_key(VK_OEM_PERIOD, '.' as u32, 0));
+        sess.handle_key(VK_OEM_PERIOD, '.' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        type_pinyin(&mut sess, &dict, &mut user, "com");
+        assert_eq!(sess.current_preedit(), "github.com");
+        let r = sess.handle_key(VK_SPACE, ' ' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("github.com"));
+
+        // `@` always means email after an ASCII local part, even valid pinyin.
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        sess.handle_key('@' as u16, '@' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        type_pinyin(&mut sess, &dict, &mut user, "example");
+        sess.handle_key(VK_OEM_PERIOD, '.' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        type_pinyin(&mut sess, &dict, &mut user, "com");
+        let r = sess.handle_key(VK_RETURN, '\r' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("nihao@example.com"));
+
+        // Valid pinyin followed by `.` is still a Chinese full stop.
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        let r = sess.handle_key(VK_OEM_PERIOD, '.' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("你好。"));
     }
 
     #[test]

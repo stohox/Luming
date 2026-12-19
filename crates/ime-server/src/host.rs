@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use ime_engine::{CandidateView, Dictionary, InputScheme, Session, UserDict};
+use ime_engine::{CandidateView, Dictionary, InputScheme, PhraseBook, Session, UserDict};
 use ime_protocol::{KeyResponse, Request, Response};
 
-use crate::config::{find_base_dict, user_dict_path, Config, SkinId};
+use crate::config::{custom_phrases_path, find_base_dict, user_dict_path, Config, SkinId};
 
 #[derive(Debug, Clone)]
 pub struct UiSnapshot {
@@ -27,6 +27,7 @@ pub struct EngineHost {
     pub config: Config,
     pub dict: Dictionary,
     pub user_dict: UserDict,
+    pub phrases: PhraseBook,
     pub global_is_chinese: bool,
     sessions: HashMap<u64, Session>,
     active_session: u64,
@@ -42,12 +43,14 @@ impl EngineHost {
             .and_then(|p| Dictionary::load_file(&p).ok())
             .unwrap_or_else(Dictionary::built_in_fallback);
         let user_dict = UserDict::load_or_create(user_dict_path());
+        let phrases = PhraseBook::load_or_create(custom_phrases_path());
         let global_is_chinese = config.default_chinese;
 
         Self {
             config,
             dict,
             user_dict,
+            phrases,
             global_is_chinese,
             sessions: HashMap::new(),
             active_session: 0,
@@ -59,8 +62,10 @@ impl EngineHost {
 
     pub fn reload_config(&mut self) {
         self.config = Config::load_or_create();
+        self.phrases = PhraseBook::load_or_create(custom_phrases_path());
         for sess in self.sessions.values_mut() {
             sess.page_size = self.config.page_size;
+            sess.phrases = self.phrases.clone();
         }
     }
 
@@ -164,6 +169,9 @@ impl EngineHost {
                     .sessions
                     .entry(session_id)
                     .or_insert_with(|| Session::new(global_cn, page_size));
+                if sess.phrases.user_is_empty() {
+                    sess.phrases = self.phrases.clone();
+                }
                 sess.is_chinese = global_cn;
                 let state = sess.on_focus_change(focused);
                 (Response::State(state), Some(ServerEvent::UiChanged))
@@ -177,6 +185,9 @@ impl EngineHost {
                     .sessions
                     .entry(session_id)
                     .or_insert_with(|| Session::new(global_cn, page_size));
+                if sess.phrases.user_is_empty() {
+                    sess.phrases = self.phrases.clone();
+                }
                 sess.is_chinese = global_cn;
 
                 let already_toggled = self
@@ -230,7 +241,11 @@ impl EngineHost {
                     .sessions
                     .entry(session_id)
                     .or_insert_with(|| Session::new(global_cn, page_size));
+                if sess.phrases.user_is_empty() {
+                    sess.phrases = self.phrases.clone();
+                }
                 sess.is_chinese = global_cn;
+                crate::localtime::refresh_time_phrases(&mut sess.phrases);
 
                 if is_test {
                     let eaten = sess.test_key(vk, ch, modifiers);

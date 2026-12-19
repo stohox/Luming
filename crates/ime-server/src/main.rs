@@ -5,6 +5,7 @@
 mod chat_window;
 mod config;
 mod host;
+mod localtime;
 mod pipe_server;
 mod skin;
 mod ui;

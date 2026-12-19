@@ -41,14 +41,15 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadIconW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-    ShowWindow, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, HHOOK, HICON, HWND_TOPMOST, ICONINFO, KBDLLHOOKSTRUCT, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WH_KEYBOARD_LL, WM_APP, WM_COMMAND, WM_DESTROY, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONUP, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, KillTimer, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HHOOK, HICON, HWND_TOPMOST, ICONINFO, KBDLLHOOKSTRUCT,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WH_KEYBOARD_LL,
+    WM_APP, WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_PAINT, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::chat_window;
@@ -69,6 +70,12 @@ static SHIFT_TAP_PENDING: AtomicBool = AtomicBool::new(false);
 static SHIFT_DOWN_MS: AtomicU64 = AtomicU64::new(0);
 
 const TRAY_ID: u32 = 1;
+/// Re-assert `HWND_TOPMOST` while composing. Windows shell surfaces (Start menu,
+/// search, taskbar flyouts) live in a higher z-band and repeatedly hoist themselves;
+/// our window only re-asserted on key events, so a flyout could bury the candidates
+/// with no subsequent `WM_LUMING_UI_UPDATE` to pull them back.
+const TIMER_REASSERT_TOPMOST: usize = 1;
+const TOPMOST_REASSERT_MS: u32 = 200;
 const CMD_OPEN_CHAT: usize = 1000;
 const CMD_TOGGLE_MODE: usize = 1001;
 const CMD_SCHEME_FULL: usize = 1002;
@@ -104,6 +111,22 @@ struct UiState {
     last_tray_dark: bool,
     last_region_key: (i32, i32, u8),
     snapshot: UiSnapshot,
+    topmost_timer_active: bool,
+}
+
+/// Re-assert the topmost band without moving, resizing, activating or repainting
+/// the candidate window. `SetWindowPos(HWND_TOPMOST, ...)` also restores the
+/// `WS_EX_TOPMOST` style if the shell stripped it.
+unsafe fn reassert_topmost(hwnd: HWND) {
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
 }
 
 impl UiState {
@@ -154,6 +177,7 @@ impl UiState {
             last_tray_dark: pal.is_dark,
             last_region_key: (0, 0, 255),
             snapshot,
+            topmost_timer_active: false,
         };
         st.add_tray_icon();
         Ok(st)
@@ -255,6 +279,23 @@ impl UiState {
         nid
     }
 
+    fn start_topmost_timer(&mut self) {
+        if !self.topmost_timer_active
+            && unsafe {
+                SetTimer(self.hwnd, TIMER_REASSERT_TOPMOST, TOPMOST_REASSERT_MS, None)
+            } != 0
+        {
+            self.topmost_timer_active = true;
+        }
+    }
+
+    fn stop_topmost_timer(&mut self) {
+        if self.topmost_timer_active {
+            let _ = unsafe { KillTimer(self.hwnd, TIMER_REASSERT_TOPMOST) };
+            self.topmost_timer_active = false;
+        }
+    }
+
     fn refresh_from_host(&mut self) {
         let (snap, pal) = {
             let guard = self.host.lock().unwrap();
@@ -315,6 +356,7 @@ impl UiState {
 
     fn layout_and_render(&mut self) {
         let Some(view) = self.snapshot.candidates.clone() else {
+            self.stop_topmost_timer();
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -435,6 +477,11 @@ impl UiState {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
+
+        // Keep re-asserting the z-order for as long as candidates are visible,
+        // otherwise shell flyouts (Start menu / search / taskbar) can bury the
+        // window between two key events.
+        self.start_topmost_timer();
 
         self.paint_d2d(
             &pal,
@@ -1219,6 +1266,14 @@ unsafe extern "system" fn wnd_proc(
                 let toggled = state.host.lock().unwrap().toggle_from_shift_hook();
                 if toggled {
                     state.refresh_from_host();
+                }
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == TIMER_REASSERT_TOPMOST => {
+                if state.snapshot.candidates.is_some() {
+                    unsafe { reassert_topmost(hwnd) };
+                } else {
+                    state.stop_topmost_timer();
                 }
                 return LRESULT(0);
             }

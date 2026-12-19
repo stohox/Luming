@@ -156,6 +156,33 @@ pub fn build_syllable_dag(input: &str) -> Vec<Vec<SyllableEdge>> {
 }
 
 /// Produce a clean apostrophe-separated preedit display string (e.g., `"zhongguo"` -> `"zhong'guo"`).
+/// Whether `input` can be covered entirely by complete pinyin syllables.
+/// Used to tell `github.com` (English/URL) apart from `nihao。` (pinyin).
+pub fn has_full_syllable_path(input: &str) -> bool {
+    let n = input.len();
+    if n == 0 {
+        return false;
+    }
+    let dag = build_syllable_dag(input);
+    let mut start = 0;
+    while start < n && input.as_bytes()[start] == b'\'' {
+        start += 1;
+    }
+    let mut reachable = vec![false; n + 1];
+    reachable[start] = true;
+    for i in start..n {
+        if !reachable[i] {
+            continue;
+        }
+        for edge in &dag[i] {
+            if !edge.is_prefix {
+                reachable[edge.end] = true;
+            }
+        }
+    }
+    reachable[n]
+}
+
 pub fn segment_for_display(input: &str) -> String {
     if input.is_empty() {
         return String::new();

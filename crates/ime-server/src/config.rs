@@ -99,6 +99,12 @@ pub fn phrases_path() -> PathBuf {
     app_data_dir().join("phrases.txt")
 }
 
+/// `code<TAB>text` quick phrases used directly by the candidate window.
+/// (`phrases.txt` above is the offline pad's chip list, a different feature.)
+pub fn custom_phrases_path() -> PathBuf {
+    app_data_dir().join("custom_phrases.tsv")
+}
+
 /// Search order for `base.dict`:
 /// 1. `<exe_dir>\base.dict`
 /// 2. `<exe_dir>\data\base.dict`
