@@ -18,7 +18,10 @@
   - 全拼为主，支持简拼（如 `srf` -> 输入法、`jttq` -> 今天天气）、整句 Viterbi 解码、分段选词。
   - 内置**小鹤双拼**与**自然码双拼**，可在任务栏托盘右键一键切换。
   - `Enter` 直接上屏原始英文字母；数字后输入 `.` 自动保持半角小数点。
-  - 纯本地词频学习与自造词记忆（`%APPDATA%\Luming\user_dict.tsv`）。
+  - 纯本地词频学习与自造词记忆（`%APPDATA%\Luming\user_dict.tsv`）；**只有显式选中非首位候选才计入学习**，首位直接上屏不再形成错误词的正反馈。
+  - **N-best 整句候选**：Viterbi 次优路径一并给出 2~3 条完整整句，长句不必逐词选。
+  - **输入小工具**：`v` + 算式直接算结果、`rq`/`sj`/`xq` 出本地日期/时间/星期、网址与邮箱自动原样直通、自定义快捷短语。
+  - **候选词完全可控**：`Ctrl+数字` 删词、`Ctrl+0` 置顶、`Ctrl+Backspace` 撤销删除，全部为纯本地 TSV 文本。
 
 ## 快捷键一览
 
@@ -32,12 +35,18 @@
 | `'`（单引号） | 手动切分音节（如 `xi'an` -> 西安） |
 | `Backspace` | 删除拼音字母或撤销上一段已选词 |
 | `Esc` | 取消当前输入 |
+| `v` + 算式（如 `v1+2*3`） | 候选窗直接给出计算结果 |
+| `rq` / `sj` / `xq` | 快捷输入本地日期 / 时间 / 星期 |
+| `[` / `]` | 以词定字：取当前候选词的首字 / 末字 |
+| `Ctrl+1`~`Ctrl+9` | 删除对应编号的候选词（写入屏蔽表） |
+| `Ctrl+0` | 置顶 / 取消置顶当前高亮候选 |
+| `Ctrl+Backspace` | 撤销上一次候选词删除 |
 
 ## 下载与安装
 
 ### 方式一：图形化单文件安装程序（推荐）
 
-1. 前往 [Releases](https://github.com/stohox/Luming/releases/latest) 下载 **`Luming-Setup-v1.1.0-x64.exe`**。
+1. 前往 [Releases](https://github.com/stohox/Luming/releases/latest) 下载 **`Luming-Setup-v1.2.0-x64.exe`**。
 2. 直接双击运行（确认 UAC 权限），点击 **「一键安装」**，自动完成注册、UWP 权限配置与开机静默自启。
 3. 按 `Win + Space` 选择 **`鹿鸣 Luming`** 即可开始打字！
 4. **日后升级**：
@@ -47,15 +56,17 @@
 
 ### 方式二：从源码自行构建
 
-1. **构建核心产物与单文件安装程序**（将在 `dist/` 生成 `luming_tsf.dll`、`Luming.exe`、`base.dict` 与 `Luming-Setup-v1.1.0-x64.exe`）：
+1. **构建核心产物与单文件安装程序**（将在 `dist/` 生成 `luming_tsf.dll`、`Luming.exe`、`base.dict` 与 `Luming-Setup-v1.2.0-x64.exe`）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\build-dist.ps1
    ```
-2. **安装并注册**：双击 `dist\Luming-Setup-v1.1.0-x64.exe`（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`）。
+2. **安装并注册**：双击 `dist\Luming-Setup-v1.2.0-x64.exe`（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`）。
 
 ## 配置与数据目录
 
 - 配置文件：`%APPDATA%\Luming\config.toml`（可配置 `scheme`、`page_size`、`theme`、`skin`、`font_name`、`font_size`）
 - 常用短语：`%APPDATA%\Luming\phrases.txt`（纯文本每行一条，供离线「鹿鸣小窗」一键复制）
 - 用户词库：`%APPDATA%\Luming\user_dict.tsv`（纯文本 TSV，方便备份与迁移）
+- 自定义快捷短语：`%APPDATA%\Luming\custom_phrases.tsv`（每行 `编码<TAB>短语`，如 `dz<TAB>收货地址`）
+- 置顶 / 屏蔽词：`%APPDATA%\Luming\pinned.tsv`、`blocked.tsv`
 - 也可直接右键任务栏托盘 `中`/`英` 图标打开「鹿鸣小窗」、切换方案与皮肤或打开配置目录。

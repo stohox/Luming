@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 const UAC_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="1.1.0.0" processorArchitecture="amd64" name="stohox.Luming.Setup" type="win32"/>
+  <assemblyIdentity version="1.2.0.0" processorArchitecture="amd64" name="stohox.Luming.Setup" type="win32"/>
   <description>鹿鸣 Luming 输入法安装程序</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
