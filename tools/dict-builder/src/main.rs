@@ -1,5 +1,5 @@
-//! Compiles Rime YAML dictionaries (`8105.dict.yaml` + `base.dict.yaml`)
-//! into ZenIME's compact binary `base.dict`.
+//! Compiles Rime YAML dictionaries (`8105.dict.yaml` + `base.dict.yaml`
+//! + `idioms.dict.yaml`) into ZenIME's compact binary `base.dict`.
 
 use std::env;
 use std::fs::{self, File};
@@ -102,6 +102,16 @@ fn main() {
         parse_rime_yaml(&base_file, min_weight, false, &mut rows);
     } else {
         eprintln!("Warning: {} not found", base_file.display());
+    }
+
+    // Dedicated idiom table. Weight 600 clears the abbreviation-index threshold
+    // (weight >= 500) so idioms are reachable by initials too; it is added last
+    // with min_weight = 0 because base.dict.yaml drops many rare idioms at 50.
+    let idioms_file = raw_dir.join("idioms.dict.yaml");
+    if idioms_file.exists() {
+        parse_rime_yaml(&idioms_file, 0, false, &mut rows);
+    } else {
+        eprintln!("Warning: {} not found", idioms_file.display());
     }
 
     println!("Compiling {} raw entries...", rows.len());

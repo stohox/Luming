@@ -1,6 +1,10 @@
 /target/
 /dist/
-/data/raw/
+/data/raw/*
+# The idiom supplement is small (0.7 MB) and must be versioned so builds
+# reproduce the shipped dictionary; the 16 MB rime-ice base tables stay external.
+# Ignore the directory *contents* (not the directory itself) so this negation works.
+!/data/raw/idioms.dict.yaml
 /data/base.dict
 *.log
 *.pdb
