@@ -46,7 +46,7 @@
 
 ### 方式一：图形化单文件安装程序（推荐）
 
-1. 前往 [Releases](https://github.com/stohox/Luming/releases/latest) 下载 **`Luming-Setup-v1.2.0-x64.exe`**。
+1. 前往 [Releases](https://github.com/stohox/Luming/releases/latest) 下载 **`Luming-Setup-v1.2.1-x64.exe`**。
 2. 直接双击运行（确认 UAC 权限），点击 **「一键安装」**，自动完成注册、UWP 权限配置与开机静默自启。
 3. 按 `Win + Space` 选择 **`鹿鸣 Luming`** 即可开始打字！
 4. **日后升级**：
@@ -56,11 +56,11 @@
 
 ### 方式二：从源码自行构建
 
-1. **构建核心产物与单文件安装程序**（将在 `dist/` 生成 `luming_tsf.dll`、`Luming.exe`、`base.dict` 与 `Luming-Setup-v1.2.0-x64.exe`）：
+1. **构建核心产物与单文件安装程序**（将在 `dist/` 生成 `luming_tsf.dll`、`Luming.exe`、`base.dict` 与 `Luming-Setup-v1.2.1-x64.exe`）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\build-dist.ps1
    ```
-2. **安装并注册**：双击 `dist\Luming-Setup-v1.2.0-x64.exe`（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`）。
+2. **安装并注册**：双击 `dist\Luming-Setup-v1.2.1-x64.exe`（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`）。
 
 ## 配置与数据目录
 

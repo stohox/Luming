@@ -30,6 +30,12 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_API_HOST: &str = "api.github.com";
 const GITHUB_RELEASE_PATH: &str = "/repos/stohox/Luming/releases/latest";
 const GITHUB_RELEASES_URL: &str = "https://github.com/stohox/Luming/releases/latest";
+// Fallback channel: the public releases Atom feed is a normal webpage on
+// github.com, not the REST API, so it is not subject to the 60 req/h
+// unauthenticated quota (shared proxy exit IPs exhaust that quota easily).
+const ATOM_HOST: &str = "github.com";
+const ATOM_PATH: &str = "/stohox/Luming/releases.atom";
+const DOWNLOAD_BASE: &str = "https://github.com/stohox/Luming/releases/download/";
 
 static UPDATE_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -123,9 +129,86 @@ fn run_update_check_flow() {
 }
 
 fn fetch_latest_release() -> Result<ReleaseInfo, String> {
-    let bytes = winhttp_get_bytes(GITHUB_API_HOST, GITHUB_RELEASE_PATH)?;
-    let json = String::from_utf8(bytes).map_err(|_| "响应非有效 UTF-8".to_string())?;
-    parse_release_json(&json).ok_or_else(|| "未能解析最新版本号信息".to_string())
+    match winhttp_get(GITHUB_API_HOST, GITHUB_RELEASE_PATH) {
+        Ok((200, bytes)) => {
+            let json = String::from_utf8(bytes).map_err(|_| "响应非有效 UTF-8".to_string())?;
+            parse_release_json(&json).ok_or_else(|| "未能解析最新版本号信息".to_string())
+        }
+        Ok((status, bytes)) => {
+            // 403/429 on the API is almost always the shared exit-IP quota.
+            // The Atom feed is a different endpoint with no such quota.
+            if matches!(status, 403 | 429) {
+                if let Ok(info) = fetch_latest_from_atom() {
+                    return Ok(info);
+                }
+            }
+            Err(http_error_text(status, &bytes))
+        }
+        Err(err) => {
+            // Network-level failure: try the other host before giving up.
+            if let Ok(info) = fetch_latest_from_atom() {
+                return Ok(info);
+            }
+            Err(err)
+        }
+    }
+}
+
+fn http_error_text(status: u32, body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let message = extract_json_string(&text, "message").unwrap_or_default();
+    let mut out = format!("HTTP 状态码 {status}");
+    if status == 403 || status == 429 {
+        out.push_str("（GitHub 未认证接口配额已用完，常因共享代理出口 IP 所致）");
+    }
+    if !message.is_empty() {
+        let short: String = message.chars().take(200).collect();
+        out.push_str(&format!("：{short}"));
+    }
+    out
+}
+
+fn fetch_latest_from_atom() -> Result<ReleaseInfo, String> {
+    let (status, bytes) = winhttp_get(ATOM_HOST, ATOM_PATH)?;
+    if status != 200 {
+        return Err(http_error_text(status, &bytes));
+    }
+    let xml = String::from_utf8(bytes).map_err(|_| "Atom 响应非有效 UTF-8".to_string())?;
+    parse_release_atom(&xml).ok_or_else(|| "未能从 Atom 源解析最新版本".to_string())
+}
+
+/// Parse the newest `<entry>` of `https://github.com/<owner>/<repo>/releases.atom`.
+/// The feed carries the release tag in its alternate link; the setup asset name
+/// follows the repo's stable `Luming-Setup-<tag>-x64.exe` convention.
+pub fn parse_release_atom(xml: &str) -> Option<ReleaseInfo> {
+    let entry_start = xml.find("<entry")?;
+    let entry = &xml[entry_start..];
+    let entry = &entry[..entry.find("</entry>").unwrap_or(entry.len())];
+
+    let link_pos = entry.find("<link")?;
+    let link = &entry[link_pos..];
+    let href = link.split("href=\"").nth(1)?.split('"').next()?;
+    let tag = href.rsplit("/tag/").next()?;
+    // Guard against malformed / hostile feed content being spliced into a URL.
+    if tag.is_empty()
+        || tag.len() > 32
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return None;
+    }
+    if !tag.starts_with('v') || !tag[1..].contains('.') {
+        return None;
+    }
+
+    let name = format!("Luming-Setup-{tag}-x64.exe");
+    Some(ReleaseInfo {
+        tag_name: tag.to_string(),
+        html_url: href.to_string(),
+        setup_asset_name: Some(name.clone()),
+        setup_download_url: Some(format!("{DOWNLOAD_BASE}{tag}/{name}")),
+    })
 }
 
 fn download_https_to_file(url: &str, dest: &PathBuf) -> Result<(), String> {
@@ -156,6 +239,16 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 }
 
 fn winhttp_get_bytes(host: &str, path: &str) -> Result<Vec<u8>, String> {
+    let (status, body) = winhttp_get(host, path)?;
+    if status != 200 {
+        return Err(http_error_text(status, &body));
+    }
+    Ok(body)
+}
+
+/// Returns the HTTP status together with the body, so callers can decide
+/// whether to fall back to another endpoint (and show the server message).
+fn winhttp_get(host: &str, path: &str) -> Result<(u32, Vec<u8>), String> {
     unsafe {
         let ua = to_wide_null(&format!("LumingIME/{CURRENT_VERSION}"));
         let h_session = WinHttpOpen(
@@ -169,13 +262,13 @@ fn winhttp_get_bytes(host: &str, path: &str) -> Result<Vec<u8>, String> {
             return Err("WinHttpOpen 失败".to_string());
         }
 
-        let result = (|| -> Result<Vec<u8>, String> {
+        let result = (|| -> Result<(u32, Vec<u8>), String> {
             let host_w = to_wide_null(host);
             let h_conn = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
             if h_conn.is_null() {
                 return Err(format!("无法连接主机 {host}"));
             }
-            let conn_res = (|| -> Result<Vec<u8>, String> {
+            let conn_res = (|| -> Result<(u32, Vec<u8>), String> {
                 let path_w = to_wide_null(path);
                 let h_req = WinHttpOpenRequest(
                     h_conn,
@@ -189,7 +282,7 @@ fn winhttp_get_bytes(host: &str, path: &str) -> Result<Vec<u8>, String> {
                 if h_req.is_null() {
                     return Err("WinHttpOpenRequest 失败".to_string());
                 }
-                let req_res = (|| -> Result<Vec<u8>, String> {
+                let req_res = (|| -> Result<(u32, Vec<u8>), String> {
                     let headers = to_wide_null("Accept: application/vnd.github+json\r\n");
                     WinHttpSendRequest(
                         h_req,
@@ -214,10 +307,6 @@ fn winhttp_get_bytes(host: &str, path: &str) -> Result<Vec<u8>, String> {
                         &mut status_len,
                         std::ptr::null_mut(),
                     );
-                    if status_code != 200 {
-                        return Err(format!("HTTP 状态码 {status_code}"));
-                    }
-
                     let mut out = Vec::new();
                     loop {
                         let mut avail: u32 = 0;
@@ -243,7 +332,7 @@ fn winhttp_get_bytes(host: &str, path: &str) -> Result<Vec<u8>, String> {
                             return Err("响应体积超过 64 MB 限制".to_string());
                         }
                     }
-                    Ok(out)
+                    Ok((status_code, out))
                 })();
                 let _ = WinHttpCloseHandle(h_req);
                 req_res
@@ -413,5 +502,51 @@ mod tests {
             .as_deref()
             .unwrap()
             .ends_with("Luming-Setup-v1.1.0-x64.exe"));
+    }
+
+    #[test]
+    fn parses_atom_feed_fallback() {
+        let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Release notes from Luming</title>
+  <entry>
+    <id>tag:github.com,2008:Repository/1501714108/v1.2.1</id>
+    <link rel="alternate" type="text/html" href="https://github.com/stohox/Luming/releases/tag/v1.2.1"/>
+    <title>鹿鸣 Luming v1.2.1</title>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/stohox/Luming/releases/tag/v1.2.0"/>
+  </entry>
+</feed>"#;
+        let info = parse_release_atom(feed).unwrap();
+        assert_eq!(info.tag_name, "v1.2.1");
+        assert_eq!(
+            info.html_url,
+            "https://github.com/stohox/Luming/releases/tag/v1.2.1"
+        );
+        assert_eq!(
+            info.setup_asset_name.as_deref(),
+            Some("Luming-Setup-v1.2.1-x64.exe")
+        );
+        assert_eq!(
+            info.setup_download_url.as_deref(),
+            Some("https://github.com/stohox/Luming/releases/download/v1.2.1/Luming-Setup-v1.2.1-x64.exe")
+        );
+    }
+
+    #[test]
+    fn atom_parser_rejects_malformed_tags() {
+        let bad = r#"<entry><link rel="alternate" href="https://github.com/stohox/Luming/releases/tag/v1.2.0/../../evil"/></entry>"#;
+        assert!(parse_release_atom(bad).is_none());
+        assert!(parse_release_atom("<feed></feed>").is_none());
+    }
+
+    #[test]
+    fn http_error_explains_rate_limit() {
+        let body = br#"{"message":"API rate limit exceeded for 52.197.186.85."}"#;
+        let err = http_error_text(403, body);
+        assert!(err.contains("403"));
+        assert!(err.contains("配额"));
+        assert!(err.contains("API rate limit exceeded"));
     }
 }
