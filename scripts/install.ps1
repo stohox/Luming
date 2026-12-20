@@ -1,4 +1,4 @@
-﻿# Install and register 鹿鸣 Luming (64-bit Windows TSF) into C:\Program Files\Luming
+﻿# Install and register 鹿鸣 Luming (64-bit + 32-bit Windows TSF) into C:\Program Files\Luming
 param(
     [switch]$NoAutoStart,
     [switch]$ElevatedOnly
@@ -31,7 +31,7 @@ if (-not $isAdmin) {
 $Root = Split-Path -Parent $PSScriptRoot
 $Dist = Join-Path $Root "dist"
 
-foreach ($f in @("luming_tsf.dll", "Luming.exe", "base.dict")) {
+foreach ($f in @("luming_tsf.dll", "luming_tsf32.dll", "Luming.exe", "base.dict")) {
     if (-not (Test-Path (Join-Path $Dist $f))) {
         throw "Missing $Dist\$f. Please run scripts\build-dist.ps1 first."
     }
@@ -70,10 +70,28 @@ if (Test-Path $dstDll) {
     Copy-Item -Force (Join-Path $Dist "luming_tsf.dll") $dstDll
 }
 
+$dstDll32 = Join-Path $InstallDir "luming_tsf32.dll"
+if (Test-Path $dstDll32) {
+    try {
+        Copy-Item -Force (Join-Path $Dist "luming_tsf32.dll") $dstDll32
+    } catch {
+        $old32 = "$dstDll32.old.$(Get-Date -Format 'yyyyMMddHHmmss')"
+        Move-Item -Force $dstDll32 $old32
+        Copy-Item -Force (Join-Path $Dist "luming_tsf32.dll") $dstDll32
+    }
+} else {
+    Copy-Item -Force (Join-Path $Dist "luming_tsf32.dll") $dstDll32
+}
+
 Write-Host "[3/5] Granting UWP AppContainer read/execute permissions..."
 icacls $InstallDir /grant "*S-1-15-2-1:(OI)(CI)(RX)" /Q | Out-Null
 
-Write-Host "[4/5] Registering TSF COM DLL via regsvr32..."
+Write-Host "[4/5] Registering TSF COM DLLs via regsvr32 (32-bit then 64-bit)..."
+# COM registration is bitness-specific; SysWOW64's 32-bit regsvr32 writes the WOW6432Node view.
+$proc32 = Start-Process -FilePath "$env:SystemRoot\SysWOW64\regsvr32.exe" -ArgumentList "/s `"$dstDll32`"" -Wait -PassThru
+if ($proc32.ExitCode -ne 0) {
+    throw "32-bit regsvr32 failed with exit code $($proc32.ExitCode)"
+}
 $proc = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList "/s `"$dstDll`"" -Wait -PassThru
 if ($proc.ExitCode -ne 0) {
     throw "regsvr32 failed with exit code $($proc.ExitCode)"

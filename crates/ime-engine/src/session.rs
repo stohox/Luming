@@ -85,6 +85,14 @@ impl Session {
             && crate::calc::is_calc_input(&self.raw_remaining)
     }
 
+    /// Numeric-tone Pinyin (`vbei3jing1`). Shares the `v` prefix with the
+    /// calculator, but only starts on `v` + letter, so `v1+2` is unaffected.
+    fn tone_mode(&self) -> bool {
+        self.is_chinese
+            && self.locked_segments.is_empty()
+            && crate::pinyin_tone::is_tone_input(&self.raw_remaining)
+    }
+
     /// Raw ASCII URL/email/path input: once a separator is accepted, keep the
     /// text verbatim instead of decoding it as pinyin or mapping punctuation.
     fn ascii_passthrough(&self) -> bool {
@@ -271,6 +279,28 @@ impl Session {
                 }
                 return c.is_some_and(crate::calc::is_calc_char);
             }
+            // Numeric-tone Pinyin: digits are tone numbers, not candidate picks.
+            if self.tone_mode() {
+                if matches!(
+                    vk,
+                    VK_BACK
+                        | VK_RETURN
+                        | VK_ESCAPE
+                        | VK_SPACE
+                        | VK_UP
+                        | VK_DOWN
+                        | VK_LEFT
+                        | VK_RIGHT
+                        | VK_TAB
+                ) {
+                    return true;
+                }
+                if let Some(ch_val) = c {
+                    return crate::pinyin_tone::is_tone_char(ch_val)
+                        || self.map_punctuation(ch_val).is_some();
+                }
+                return false;
+            }
             // While composing in Chinese, eat letters, digits 1..=page_size, navigation, Space, Enter, Esc, Backspace, punctuation.
             if matches!(
                 vk,
@@ -415,6 +445,39 @@ impl Session {
                     return self.state_response(true, None);
                 }
             }
+        }
+        if self.tone_mode() {
+            // Space / Enter commit the toned text; digits never select candidates.
+            if vk == VK_SPACE || vk == VK_RETURN {
+                let text = self
+                    .candidates
+                    .get(self.selected_idx)
+                    .or_else(|| self.candidates.first())
+                    .map(|c| c.text.clone())
+                    .unwrap_or_default();
+                self.clear_composition();
+                self.last_committed_char = text.chars().last();
+                return self.state_response(true, Some(text));
+            }
+            // ch = 0 on navigation keys arrives as '\0'; let those fall through.
+            if let Some(ch_val) = c.filter(|ch| !ch.is_control()) {
+                if crate::pinyin_tone::is_tone_char(ch_val) && self.raw_remaining.len() < 64 {
+                    self.raw_remaining.push(ch_val);
+                    self.refresh(scheme, dict, user_dict);
+                    return self.state_response(true, None);
+                }
+                // Punctuation commits the toned text plus the Chinese mark.
+                if let Some(punc) = self.consume_punctuation(ch_val) {
+                    let mut committed = self.candidates.first().map(|c| c.text.clone()).unwrap_or_default();
+                    self.clear_composition();
+                    committed.push_str(&punc);
+                    self.last_committed_char = committed.chars().last();
+                    return self.state_response(true, Some(committed));
+                }
+                // Swallow anything else so URL passthrough cannot hijack the mode.
+                return self.state_response(true, None);
+            }
+            // VK_BACK / ESCAPE / navigation fall through to the normal match.
         }
         match vk {
             VK_ESCAPE => {
@@ -632,6 +695,23 @@ impl Session {
                         text,
                         consumed_raw: self.raw_remaining.len(),
                         pinyin_key: String::new(),
+                    });
+                }
+            }
+            self.candidates = candidates;
+            self.selected_idx = 0;
+            return;
+        }
+        if self.tone_mode() {
+            self.preedit_tail = self.raw_remaining.clone();
+            let (toned, toneless) = crate::pinyin_tone::convert(&self.raw_remaining);
+            let mut candidates = Vec::new();
+            for text in [toned, toneless] {
+                if !text.is_empty() && !candidates.iter().any(|c: &Candidate| c.text == text) {
+                    candidates.push(Candidate {
+                        text,
+                        consumed_raw: self.raw_remaining.len(),
+                        pinyin_key: String::new(), // never pollutes frequency learning
                     });
                 }
             }
@@ -1092,6 +1172,56 @@ mod tests {
         type_pinyin(&mut sess, &dict, &mut user, "nihao");
         let r = sess.handle_key(VK_OEM_PERIOD, '.' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
         assert_eq!(r.commit_text.as_deref(), Some("你好。"));
+    }
+
+    #[test]
+    fn numeric_tone_pinyin_is_an_isolated_mode() {
+        let dict = Dictionary::built_in_fallback();
+        let mut user = UserDict::in_memory();
+        let mut sess = Session::new(true, 5);
+
+        type_pinyin(&mut sess, &dict, &mut user, "vbei3jing1");
+        assert_eq!(sess.current_preedit(), "vbei3jing1");
+        let view = sess.candidate_view().expect("tone candidates");
+        assert_eq!(view.page_items[0], "běijīng");
+        assert_eq!(view.page_items[1], "beijing");
+
+        // A digit here extends the tone encoding instead of selecting #3.
+        let r = sess.handle_key('3' as u16, '3' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert!(r.eaten);
+        assert!(r.commit_text.is_none());
+        assert_eq!(sess.current_preedit(), "vbei3jing13");
+        let r = sess.handle_key(VK_BACK, 0, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert!(r.eaten);
+        assert_eq!(sess.current_preedit(), "vbei3jing1");
+
+        // Down + Space picks the toneless candidate; Space/Enter commit.
+        sess.handle_key(VK_DOWN, 0, 0, InputScheme::FullPinyin, &dict, &mut user);
+        let r = sess.handle_key(VK_SPACE, ' ' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("beijing"));
+        assert!(!sess.is_composing());
+        assert!(user.lookup("bei jing").is_empty(), "tone mode must never train");
+
+        // Chinese punctuation commits the toned text + punctuation.
+        type_pinyin(&mut sess, &dict, &mut user, "vhao3");
+        let r = sess.handle_key(VK_OEM_COMMA, ',' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("hǎo，"));
+
+        // Neutral tone (5/0) stays unmarked, ü comes from `v`.
+        type_pinyin(&mut sess, &dict, &mut user, "vma5");
+        assert_eq!(sess.candidate_view().expect("candidates").page_items, vec!["ma"]);
+        sess.handle_key(VK_ESCAPE, 27, 0, InputScheme::FullPinyin, &dict, &mut user);
+        type_pinyin(&mut sess, &dict, &mut user, "vnv3");
+        let r = sess.handle_key(VK_RETURN, '\r' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("nǚ"));
+
+        // Calculator and ordinary candidate selection are untouched.
+        type_pinyin(&mut sess, &dict, &mut user, "v1+2*3");
+        assert_eq!(sess.candidate_view().expect("calc").page_items[0], "7");
+        sess.handle_key(VK_ESCAPE, 27, 0, InputScheme::FullPinyin, &dict, &mut user);
+        type_pinyin(&mut sess, &dict, &mut user, "nihao");
+        let r = sess.handle_key('1' as u16, '1' as u32, 0, InputScheme::FullPinyin, &dict, &mut user);
+        assert_eq!(r.commit_text.as_deref(), Some("你好"));
     }
 
     #[test]

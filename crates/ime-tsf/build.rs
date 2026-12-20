@@ -8,7 +8,10 @@ fn main() {
     println!("cargo:rerun-if-changed={}", ico_path.display());
 
     let ico = fs::read(&ico_path).expect("failed to read assets/luming.ico");
-    let obj_bytes = build_icon_coff_rsrc(&ico).expect("invalid luming.ico");
+    // A COFF .rsrc object must match the target architecture: the same DLL is
+    // built as x86_64 for 64-bit hosts and as i686 for 32-bit (WOW64) hosts.
+    let is_x86 = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86");
+    let obj_bytes = build_icon_coff_rsrc(&ico, is_x86).expect("invalid luming.ico");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let obj_path = out_dir.join("luming_icon_rsrc.o");
@@ -51,9 +54,9 @@ fn align4(v: usize) -> usize {
     (v + 3) & !3
 }
 
-/// Compile a multi-size `.ico` directly into a standard x86_64 COFF `.rsrc` object file
+/// Compile a multi-size `.ico` directly into a COFF `.rsrc` object file
 /// with `RT_ICON` (3) and `RT_GROUP_ICON` (14, ID=1). Zero external tools required.
-fn build_icon_coff_rsrc(ico: &[u8]) -> Result<Vec<u8>, &'static str> {
+fn build_icon_coff_rsrc(ico: &[u8], is_x86: bool) -> Result<Vec<u8>, &'static str> {
     if ico.len() < 6 {
         return Err("ico too short");
     }
@@ -165,14 +168,14 @@ fn build_icon_coff_rsrc(ico: &[u8]) -> Result<Vec<u8>, &'static str> {
     rsrc.extend_from_slice(&group_payload);
     rsrc.resize(rsrc_total_size, 0);
 
-    // Wrap into x86_64 COFF object
+    // Wrap into a COFF object matching the target machine type.
     let ptr_raw_data = 20 + 40;
     let ptr_relocs = ptr_raw_data + rsrc.len();
     let ptr_symtab = ptr_relocs + relocs.len() * 10;
 
     let mut obj = Vec::with_capacity(ptr_symtab + 18 + 4);
     // COFF File Header (20 bytes)
-    push_u16(&mut obj, 0x8664); // IMAGE_FILE_MACHINE_AMD64
+    push_u16(&mut obj, if is_x86 { 0x014C } else { 0x8664 }); // I386 / AMD64
     push_u16(&mut obj, 1); // NumberOfSections
     push_u32(&mut obj, 0); // TimeDateStamp
     push_u32(&mut obj, ptr_symtab as u32); // PointerToSymbolTable
@@ -195,11 +198,13 @@ fn build_icon_coff_rsrc(ico: &[u8]) -> Result<Vec<u8>, &'static str> {
     // Section Raw Data
     obj.extend_from_slice(&rsrc);
 
-    // Relocations (10 bytes each): IMAGE_REL_AMD64_ADDR32NB = 0x0003
+    // Relocations (10 bytes each): IMAGE_REL_I386_DIR32NB = 0x0007,
+    // IMAGE_REL_AMD64_ADDR32NB = 0x0003.
+    let reloc_type: u16 = if is_x86 { 0x0007 } else { 0x0003 };
     for va in relocs {
         push_u32(&mut obj, va);
         push_u32(&mut obj, 0); // Symbol index 0 (".rsrc")
-        push_u16(&mut obj, 0x0003);
+        push_u16(&mut obj, reloc_type);
     }
 
     // Symbol Table: 1 section symbol ".rsrc" (18 bytes)

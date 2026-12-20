@@ -8,18 +8,18 @@ try {
     $Version = if ($verMatch) { $verMatch.Matches[0].Groups[1].Value } else { "1.1.0" }
 
     if (-not (Test-Path "data\base.dict")) {
-        Write-Host "[1/4] Building base.dict from open-source rime-ice dictionaries..."
+        Write-Host "[1/5] Building base.dict from open-source rime-ice dictionaries..."
         cargo run --release -p dict-builder
         if ($LASTEXITCODE -ne 0) { throw "dict-builder failed" }
     } else {
-        Write-Host "[1/4] Using existing data\base.dict"
+        Write-Host "[1/5] Using existing data\base.dict"
     }
 
-    Write-Host "[2/4] Building Luming.exe and luming_tsf.dll (release)..."
+    Write-Host "[2/5] Building Luming.exe and luming_tsf.dll (release)..."
     cargo build --release -p ime-server -p ime-tsf
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
-    Write-Host "[3/4] Assembling dist/..."
+    Write-Host "[3/5] Assembling dist/..."
     $Dist = Join-Path $Root "dist"
     New-Item -ItemType Directory -Force $Dist | Out-Null
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Dist "ime_server.exe"), (Join-Path $Dist "ime_tsf.dll")
@@ -27,7 +27,42 @@ try {
     Copy-Item -Force "target\release\luming_tsf.dll" (Join-Path $Dist "luming_tsf.dll")
     Copy-Item -Force "data\base.dict" (Join-Path $Dist "base.dict")
 
-    Write-Host "[4/4] Building single-file installer Luming-Setup-v$Version-x64.exe..."
+    # A 32-bit TSF DLL is required for 32-bit hosts (WPS Office, many legacy apps).
+    # It needs the optional i686-pc-windows-gnu target plus a mingw-w64 i686 linker.
+    Write-Host "[4/5] Building 32-bit TSF DLL (for WPS and other 32-bit applications)..."
+    $Dll32 = Join-Path $Dist "luming_tsf32.dll"
+    $linker = $env:CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER
+    if (-not $linker -and $env:LUMING_MINGW32_DIR) {
+        $candidate = Join-Path $env:LUMING_MINGW32_DIR "bin\i686-w64-mingw32-gcc.exe"
+        if (Test-Path $candidate) { $linker = $candidate }
+    }
+    if (-not $linker) {
+        $found = Get-Command "i686-w64-mingw32-gcc.exe" -ErrorAction SilentlyContinue
+        if ($found) { $linker = $found.Source }
+    }
+    if (-not $linker) {
+        foreach ($candidate in @("C:\msys64\mingw32\bin\i686-w64-mingw32-gcc.exe", "C:\mingw32\bin\i686-w64-mingw32-gcc.exe")) {
+            if (Test-Path $candidate) { $linker = $candidate; break }
+        }
+    }
+
+    $hasTarget = (rustup target list --installed 2>$null) -contains "i686-pc-windows-gnu"
+    if ($linker -and $hasTarget) {
+        $env:CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER = $linker
+        Write-Host "  Linker: $linker"
+        cargo build --release -p ime-tsf --target i686-pc-windows-gnu
+        if ($LASTEXITCODE -ne 0) { throw "32-bit ime-tsf build failed" }
+        Copy-Item -Force "target\i686-pc-windows-gnu\release\luming_tsf.dll" $Dll32
+        Write-Host "  Built dist\luming_tsf32.dll"
+    } elseif (Test-Path $Dll32) {
+        Write-Host "  32-bit toolchain unavailable; reusing existing dist\luming_tsf32.dll"
+    } else {
+        Write-Host "  WARNING: 32-bit toolchain unavailable; 32-bit apps will NOT be supported in this build."
+        Write-Host "  Install target: rustup target add i686-pc-windows-gnu"
+        Write-Host "  Then set LUMING_MINGW32_DIR (or CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER) to a mingw-w64 i686 toolchain."
+    }
+
+    Write-Host "[5/5] Building single-file installer Luming-Setup-v$Version-x64.exe..."
     cargo build --release -p luming-setup
     if ($LASTEXITCODE -ne 0) { throw "luming-setup build failed" }
     $SetupOut = Join-Path $Dist "Luming-Setup-v$Version-x64.exe"

@@ -5,6 +5,7 @@ pub mod decoder;
 pub mod dict;
 pub mod en_dict;
 pub mod phrases;
+pub mod pinyin_tone;
 pub mod scheme;
 pub mod session;
 pub mod syllable;

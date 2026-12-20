@@ -1,4 +1,4 @@
-# Verify PE32+ x64 exports and native-only Windows DLL dependencies of dist artifacts
+# Verify PE32/PE32+ bitness, COM exports and native-only Windows DLL dependencies of dist artifacts
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Push-Location $Root
@@ -8,7 +8,7 @@ import struct, sys
 FORBIDDEN = ('libgcc', 'libstdc++', 'libwinpthread', 'mingw', 'vcruntime')
 REQUIRED_EXPORTS = {'DllCanUnloadNow', 'DllGetClassObject', 'DllRegisterServer', 'DllUnregisterServer'}
 
-def inspect_pe(path, check_exports=False):
+def inspect_pe(path, expect_magic, check_exports=False):
     data = open(path, 'rb').read()
     pe_off = struct.unpack_from('<I', data, 0x3C)[0]
     assert data[pe_off:pe_off+4] == b'PE\0\0', f'{path}: invalid PE signature'
@@ -16,8 +16,9 @@ def inspect_pe(path, check_exports=False):
     opt_sz = struct.unpack_from('<H', data, pe_off+20)[0]
     opt_off = pe_off + 24
     magic = struct.unpack_from('<H', data, opt_off)[0]
-    assert magic == 0x20B, f'{path}: not PE32+ x64 ({hex(magic)})'
-    dd_off = opt_off + 112
+    assert magic == expect_magic, f'{path}: unexpected PE magic {hex(magic)} (expected {hex(expect_magic)})'
+    # Data directory starts at +112 in PE32+ optional header, +96 in PE32.
+    dd_off = opt_off + (112 if magic == 0x20B else 96)
     exp_rva, _ = struct.unpack_from('<II', data, dd_off)
     imp_rva, _ = struct.unpack_from('<II', data, dd_off + 8)
     secs = []
@@ -40,7 +41,8 @@ def inspect_pe(path, check_exports=False):
             if name_rva == 0: break
             imports.append(cstr(rva2off(name_rva)))
             off += 20
-    print(f'=== {path} (PE32+ x64) ===')
+    label = 'PE32+ x64' if magic == 0x20B else 'PE32 x86'
+    print(f'=== {path} ({label}) ===')
     print('  Imports:', ', '.join(imports))
     for dll in imports:
         if any(bad in dll.lower() for bad in FORBIDDEN):
@@ -60,11 +62,16 @@ def inspect_pe(path, check_exports=False):
         if missing:
             raise SystemExit(f'ERROR: missing COM exports: {missing}')
 
-import glob
-inspect_pe('dist/luming_tsf.dll', check_exports=True)
-inspect_pe('dist/Luming.exe', check_exports=False)
+import glob, os
+PE32P, PE32 = 0x20B, 0x10B
+inspect_pe('dist/luming_tsf.dll', PE32P, check_exports=True)
+if os.path.exists('dist/luming_tsf32.dll'):
+    inspect_pe('dist/luming_tsf32.dll', PE32, check_exports=True)
+else:
+    raise SystemExit('ERROR: missing dist/luming_tsf32.dll (32-bit apps would be unsupported)')
+inspect_pe('dist/Luming.exe', PE32P, check_exports=False)
 for setup in sorted(glob.glob('dist/Luming-Setup-v*-x64.exe')):
-    inspect_pe(setup, check_exports=False)
+    inspect_pe(setup, PE32P, check_exports=False)
 print('PE verification PASSED.')
 "
     if ($LASTEXITCODE -ne 0) { throw "PE verification failed" }

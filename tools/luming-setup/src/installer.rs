@@ -111,9 +111,12 @@ where
 {
     progress(0.08, "正在校验内置组件…");
     let entries = unpack_payload()?;
-    if entries.len() < 3 {
-        return Err("安装包未包含完整组件（缺少 Luming.exe / luming_tsf.dll / base.dict）".to_string());
+    for required in ["Luming.exe", "luming_tsf.dll", "base.dict"] {
+        if !entries.iter().any(|e| e.name == required) {
+            return Err(format!("安装包未包含完整组件（缺少 {required}）"));
+        }
     }
+    let has_dll32 = entries.iter().any(|e| e.name == "luming_tsf32.dll");
 
     progress(0.18, "正在停止旧版服务并清理残留…");
     stop_running_servers();
@@ -147,7 +150,25 @@ where
         &[INSTALL_DIR, "/grant", "*S-1-15-2-1:(OI)(CI)(RX)", "/Q"],
     );
 
-    progress(0.80, "正在向 Windows TSF 注册输入法…");
+    progress(0.80, "正在向 Windows TSF 注册输入法（64 位 / 32 位）…");
+    // COM registration is bitness-specific: a 32-bit host can only load a 32-bit
+    // InprocServer32 DLL. Register the 32-bit shell with SysWOW64's 32-bit regsvr32
+    // so it lands in the WOW6432Node CLSID view, then the 64-bit shell with the
+    // default (System32) regsvr32. Register 64-bit last so the shared TSF language
+    // profile keeps pointing at the 64-bit DLL for its icon.
+    if has_dll32 {
+        let regsvr32_32 = syswow64_regsvr32();
+        let dll32_path = install_dir.join("luming_tsf32.dll");
+        if regsvr32_32.is_file() {
+            let code32 = run_hidden(
+                &regsvr32_32.to_string_lossy(),
+                &["/s", &dll32_path.to_string_lossy()],
+            )?;
+            if code32 != 0 {
+                return Err(format!("32 位 regsvr32 注册输入法失败（退出码 {code32}）"));
+            }
+        }
+    }
     let dll_path = install_dir.join("luming_tsf.dll");
     let reg_code = run_hidden(
         "regsvr32.exe",
@@ -177,9 +198,19 @@ where
     stop_running_servers();
 
     let install_dir = PathBuf::from(INSTALL_DIR);
+    progress(0.35, "正在从 Windows TSF 注销输入法（64 位 / 32 位）…");
+    let dll32_path = install_dir.join("luming_tsf32.dll");
+    if dll32_path.is_file() {
+        let regsvr32_32 = syswow64_regsvr32();
+        if regsvr32_32.is_file() {
+            let _ = run_hidden(
+                &regsvr32_32.to_string_lossy(),
+                &["/u", "/s", &dll32_path.to_string_lossy()],
+            );
+        }
+    }
     let dll_path = install_dir.join("luming_tsf.dll");
     if dll_path.is_file() {
-        progress(0.35, "正在从 Windows TSF 注销输入法…");
         let _ = run_hidden("regsvr32.exe", &["/u", "/s", &dll_path.to_string_lossy()]);
     }
     cleanup_legacy_zenime();
@@ -190,7 +221,7 @@ where
     delete_reg_tree(HKEY_LOCAL_MACHINE, UNINSTALL_REG_KEY);
 
     progress(0.75, "正在删除程序文件…");
-    for name in ["Luming.exe", "base.dict", "luming_tsf.dll"] {
+    for name in ["Luming.exe", "base.dict", "luming_tsf.dll", "luming_tsf32.dll"] {
         let p = install_dir.join(name);
         if p.exists() && fs::remove_file(&p).is_err() {
             schedule_delete_on_reboot(&p);
@@ -287,6 +318,12 @@ fn cleanup_legacy_zenime() {
     if legacy.exists() {
         let _ = fs::remove_dir_all(&legacy);
     }
+}
+
+/// Absolute path to the 32-bit `regsvr32.exe` (SysWOW64), used to write the 32-bit COM view.
+fn syswow64_regsvr32() -> PathBuf {
+    let sysroot = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    PathBuf::from(sysroot).join("SysWOW64").join("regsvr32.exe")
 }
 
 fn run_hidden(program: &str, args: &[&str]) -> Result<i32, String> {
@@ -516,6 +553,7 @@ mod tests {
             assert!(names.contains(&"Luming.exe"));
             assert!(names.contains(&"luming_tsf.dll"));
             assert!(names.contains(&"base.dict"));
+            assert!(names.contains(&"luming_tsf32.dll"));
             for e in &entries {
                 assert!(e.data.len() > 100_000, "{} unexpectedly small", e.name);
             }

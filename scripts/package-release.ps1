@@ -7,7 +7,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Push-Location $Root
 try {
     $Dist = Join-Path $Root "dist"
-    foreach ($f in @("Luming.exe", "luming_tsf.dll", "base.dict")) {
+    foreach ($f in @("Luming.exe", "luming_tsf.dll", "luming_tsf32.dll", "base.dict")) {
         if (-not (Test-Path (Join-Path $Dist $f))) {
             throw "Missing dist\$f. Run scripts\build-dist.ps1 first."
         }
@@ -23,6 +23,7 @@ try {
 
     Copy-Item -Force (Join-Path $Dist "Luming.exe") (Join-Path $Stage "dist\Luming.exe")
     Copy-Item -Force (Join-Path $Dist "luming_tsf.dll") (Join-Path $Stage "dist\luming_tsf.dll")
+    Copy-Item -Force (Join-Path $Dist "luming_tsf32.dll") (Join-Path $Stage "dist\luming_tsf32.dll")
     Copy-Item -Force (Join-Path $Dist "base.dict") (Join-Path $Stage "dist\base.dict")
     Copy-Item -Force (Join-Path $Root "scripts\install.ps1") (Join-Path $Stage "scripts\install.ps1")
     Copy-Item -Force (Join-Path $Root "scripts\uninstall.ps1") (Join-Path $Stage "scripts\uninstall.ps1")

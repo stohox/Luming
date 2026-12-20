@@ -16,13 +16,17 @@ if (-not $isAdmin) {
 
 $InstallDir = "C:\Program Files\Luming"
 $dstDll = Join-Path $InstallDir "luming_tsf.dll"
+$dstDll32 = Join-Path $InstallDir "luming_tsf32.dll"
 
 Write-Host "[1/4] Stopping Luming.exe..."
 Get-Process -Name "Luming","ime_server" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
+Write-Host "[2/4] Unregistering TSF COM DLLs (32-bit then 64-bit)..."
+if (Test-Path $dstDll32) {
+    Start-Process -FilePath "$env:SystemRoot\SysWOW64\regsvr32.exe" -ArgumentList "/u /s `"$dstDll32`"" -Wait
+}
 if (Test-Path $dstDll) {
-    Write-Host "[2/4] Unregistering TSF COM DLL..."
     Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList "/u /s `"$dstDll`"" -Wait
 }
 

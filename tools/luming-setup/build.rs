@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 const UAC_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="1.2.1.0" processorArchitecture="amd64" name="stohox.Luming.Setup" type="win32"/>
+  <assemblyIdentity version="1.2.2.0" processorArchitecture="amd64" name="stohox.Luming.Setup" type="win32"/>
   <description>鹿鸣 Luming 输入法安装程序</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
@@ -27,11 +27,13 @@ fn main() {
     let root = manifest_dir.join("../..");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    // 1. Compress embedded dist files (Luming.exe, luming_tsf.dll, base.dict) into OUT_DIR/payload.bin
+    // 1. Compress embedded dist files into OUT_DIR/payload.bin.
+    // luming_tsf32.dll is optional: it is only produced when a 32-bit mingw toolchain is available.
     let files = [
         ("Luming.exe", root.join("dist/Luming.exe")),
         ("luming_tsf.dll", root.join("dist/luming_tsf.dll")),
         ("base.dict", root.join("dist/base.dict")),
+        ("luming_tsf32.dll", root.join("dist/luming_tsf32.dll")),
     ];
 
     let mut bundle = Vec::new();
