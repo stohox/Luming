@@ -23,10 +23,15 @@ try {
     $Dist = Join-Path $Root "dist"
     New-Item -ItemType Directory -Force $Dist | Out-Null
     # A dev-reload instance running straight from dist\ would lock Luming.exe.
-    Get-Process -Name "Luming" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -eq (Join-Path $Dist "Luming.exe") } |
-        Stop-Process -Force -ErrorAction SilentlyContinue
+    $dev = Get-Process -Name "Luming" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq (Join-Path $Dist "Luming.exe") }
+    if ($dev) {
+        $dev | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 400   # let the OS release the image handle
+    }
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Dist "ime_server.exe"), (Join-Path $Dist "ime_tsf.dll")
+    Get-ChildItem -Path $Dist -Filter "luming_tsf32.dll.old.*" -File -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
     Copy-Item -Force "target\release\Luming.exe" (Join-Path $Dist "Luming.exe")
     Copy-Item -Force "target\release\luming_tsf.dll" (Join-Path $Dist "luming_tsf.dll")
     Copy-Item -Force "data\base.dict" (Join-Path $Dist "base.dict")
@@ -56,7 +61,16 @@ try {
         Write-Host "  Linker: $linker"
         cargo build --release -p ime-tsf --target i686-pc-windows-gnu
         if ($LASTEXITCODE -ne 0) { throw "32-bit ime-tsf build failed" }
-        Copy-Item -Force "target\i686-pc-windows-gnu\release\luming_tsf.dll" $Dll32
+        # A 32-bit host (e.g. WPS) may hold this DLL loaded; Windows still allows
+        # renaming a loaded image in place, then writing the replacement.
+        $src32 = "target\i686-pc-windows-gnu\release\luming_tsf.dll"
+        try {
+            Copy-Item -Force $src32 $Dll32 -ErrorAction Stop
+        } catch {
+            $old32 = "$Dll32.old.$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+            Move-Item -Force $Dll32 $old32
+            Copy-Item -Force $src32 $Dll32
+        }
         Write-Host "  Built dist\luming_tsf32.dll"
     } elseif (Test-Path $Dll32) {
         Write-Host "  32-bit toolchain unavailable; reusing existing dist\luming_tsf32.dll"
