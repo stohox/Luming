@@ -22,6 +22,10 @@ try {
     Write-Host "[3/5] Assembling dist/..."
     $Dist = Join-Path $Root "dist"
     New-Item -ItemType Directory -Force $Dist | Out-Null
+    # A dev-reload instance running straight from dist\ would lock Luming.exe.
+    Get-Process -Name "Luming" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq (Join-Path $Dist "Luming.exe") } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Dist "ime_server.exe"), (Join-Path $Dist "ime_tsf.dll")
     Copy-Item -Force "target\release\Luming.exe" (Join-Path $Dist "Luming.exe")
     Copy-Item -Force "target\release\luming_tsf.dll" (Join-Path $Dist "luming_tsf.dll")
