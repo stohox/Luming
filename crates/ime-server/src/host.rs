@@ -1,12 +1,72 @@
 //! Thread-safe host wrapping Dictionary, UserDict, Config, and per-client Sessions.
 
 use std::collections::HashMap;
+use std::fs;
+use std::os::windows::ffi::OsStrExt;
 use std::time::{Duration, Instant};
 
-use ime_engine::{CandidateView, Dictionary, InputScheme, PhraseBook, Session, UserDict};
+use ime_engine::{CandidateView, ContextModel, Dictionary, InputScheme, PhraseBook, Session, UserDict};
 use ime_protocol::{KeyResponse, Request, Response};
+use windows::core::PCWSTR;
+use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
 
-use crate::config::{custom_phrases_path, find_base_dict, user_dict_path, Config, SkinId};
+use crate::config::{context_path, custom_phrases_path, find_base_dict, user_dict_path, Config, SkinId};
+
+/// Load the user's local word-association model. Purely offline; a missing or
+/// malformed file simply starts with an empty model.
+fn load_context() -> ContextModel {
+    let mut ctx = ContextModel::default();
+    let Ok(text) = fs::read_to_string(context_path()) else {
+        return ctx;
+    };
+    let rows = text.lines().filter_map(|line| {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return None;
+        }
+        let mut parts = line.splitn(3, '\t');
+        let prev = parts.next()?;
+        let next = parts.next()?;
+        let count = parts.next()?.parse::<u32>().ok()?;
+        Some((prev.to_string(), next.to_string(), count))
+    });
+    ctx.import_pairs(rows);
+    ctx
+}
+
+/// Persist learned associations atomically (replace-in-place, no delete window).
+fn save_context(ctx: &mut ContextModel) {
+    if !ctx.is_dirty() {
+        return;
+    }
+    let path = context_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut out = String::from(
+        "# 鹿鸣 Luming 本地上下文联想（上文词<TAB>下文词<TAB>次数，纯本地不联网）\n",
+    );
+    for (prev, next, count) in ctx.export_pairs() {
+        out.push_str(&format!("{prev}\t{next}\t{count}\n"));
+    }
+    let tmp = path.with_extension("tsv.tmp");
+    if fs::write(&tmp, out).is_err() {
+        return;
+    }
+    let src: Vec<u16> = tmp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let dst: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        if MoveFileExW(
+            PCWSTR(src.as_ptr()),
+            PCWSTR(dst.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING,
+        )
+        .is_ok()
+        {
+            ctx.mark_saved();
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct UiSnapshot {
@@ -28,6 +88,10 @@ pub struct EngineHost {
     pub dict: Dictionary,
     pub user_dict: UserDict,
     pub phrases: PhraseBook,
+    /// Local word-association model learned from the user's own committed text.
+    pub context: ContextModel,
+    /// Commits since the last context flush; flush every few commits and on shutdown.
+    pending_context_commits: u32,
     pub global_is_chinese: bool,
     sessions: HashMap<u64, Session>,
     active_session: u64,
@@ -44,6 +108,7 @@ impl EngineHost {
             .unwrap_or_else(Dictionary::built_in_fallback);
         let user_dict = UserDict::load_or_create(user_dict_path());
         let phrases = PhraseBook::load_or_create(custom_phrases_path());
+        let context = load_context();
         let global_is_chinese = config.default_chinese;
 
         Self {
@@ -51,6 +116,8 @@ impl EngineHost {
             dict,
             user_dict,
             phrases,
+            context,
+            pending_context_commits: 0,
             global_is_chinese,
             sessions: HashMap::new(),
             active_session: 0,
@@ -130,7 +197,10 @@ impl EngineHost {
                 },
                 None,
             ),
-            Request::Shutdown => (Response::Ack, Some(ServerEvent::Shutdown)),
+            Request::Shutdown => {
+                save_context(&mut self.context);
+                (Response::Ack, Some(ServerEvent::Shutdown))
+            }
             Request::UpdateCaret {
                 session_id,
                 x,
@@ -258,8 +328,23 @@ impl EngineHost {
                     };
                     (Response::State(resp), None)
                 } else {
-                    let state =
-                        sess.handle_key(vk, ch, modifiers, scheme, &self.dict, &mut self.user_dict);
+                    let state = sess.handle_key_with_context(
+                        vk,
+                        ch,
+                        modifiers,
+                        scheme,
+                        &self.dict,
+                        &mut self.user_dict,
+                        &self.context,
+                    );
+                    if let Some(text) = &state.commit_text {
+                        self.context.observe(text);
+                        self.pending_context_commits += 1;
+                        if self.pending_context_commits >= 8 {
+                            save_context(&mut self.context);
+                            self.pending_context_commits = 0;
+                        }
+                    }
                     (Response::State(state), Some(ServerEvent::UiChanged))
                 }
             }

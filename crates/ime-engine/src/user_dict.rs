@@ -43,6 +43,21 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// A learned word loses half of its ranking influence every 30 days of disuse.
+/// This keeps the model adapted to what the user writes *now* instead of
+/// letting a few accidental selections dominate forever.
+pub const RECENCY_HALF_LIFE_DAYS: f64 = 30.0;
+
+fn decay_factor(last_used: u64, now: u64) -> f64 {
+    if last_used == 0 {
+        // Entries written by older versions have no timestamp; treat them as
+        // stale but not worthless so an upgrade never wipes learned words.
+        return 0.15;
+    }
+    let age_days = now.saturating_sub(last_used) as f64 / 86_400.0;
+    0.5_f64.powf(age_days.max(0.0) / RECENCY_HALF_LIFE_DAYS)
+}
+
 impl UserDict {
     pub fn in_memory() -> Self {
         Self::default()
@@ -130,6 +145,25 @@ impl UserDict {
             .find(|u| u.word == word)
             .map(|u| u.count)
             .unwrap_or(0)
+    }
+
+    /// Recency-weighted frequency used by the decoder. Equivalent to `count`
+    /// for a word just selected, and decays toward zero as it falls out of use.
+    pub fn effective_count(&self, pinyin_key: &str, word: &str) -> f64 {
+        let Some(u) = self.lookup(pinyin_key).iter().find(|u| u.word == word) else {
+            return 0.0;
+        };
+        u.count as f64 * decay_factor(u.last_used, now_secs())
+    }
+
+    /// Pure time factor in `(0, 1]`: 1 for a word used right now, halving every
+    /// 30 days. Lets the decoder scale the "explicit selection" bonus itself.
+    pub fn recency_factor(&self, pinyin_key: &str, word: &str) -> f64 {
+        self.lookup(pinyin_key)
+            .iter()
+            .find(|u| u.word == word)
+            .map(|u| decay_factor(u.last_used, now_secs()))
+            .unwrap_or(0.0)
     }
 
     pub fn is_pinned(&self, pinyin_key: &str, word: &str) -> bool {
@@ -312,4 +346,40 @@ fn tmp_path(path: &Path) -> PathBuf {
     let mut s = path.as_os_str().to_os_string();
     s.push(".tmp");
     PathBuf::from(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decay_uses_30_day_half_life() {
+        let now = 1_000_000_000u64;
+        let day = 86_400u64;
+        assert!((decay_factor(now, now) - 1.0).abs() < 1e-9);
+        assert!((decay_factor(now - 30 * day, now) - 0.5).abs() < 1e-9);
+        assert!(decay_factor(now - 365 * day, now) < 0.001);
+        assert_eq!(decay_factor(0, now), 0.15);
+    }
+
+    #[test]
+    fn effective_count_favours_recent_words() {
+        let now = now_secs();
+        let day = 86_400u64;
+        let mut d = UserDict::in_memory();
+        d.entries.insert(
+            "ni hao".to_string(),
+            vec![
+                UserWord { word: "拟好".into(), count: 20, last_used: now - 90 * day },
+                UserWord { word: "你好".into(), count: 3, last_used: now },
+            ],
+        );
+        assert!(d.effective_count("ni hao", "你好") > d.effective_count("ni hao", "拟好"));
+        // 90 days = 3 half-lives: 20 old selections are worth ~2.5 fresh ones.
+        assert!(d.effective_count("ni hao", "拟好") < 3.0);
+        assert_eq!(d.effective_count("ni hao", "不存在"), 0.0);
+
+        d.entries.get_mut("ni hao").unwrap()[0].last_used = now - 365 * day;
+        assert!(d.effective_count("ni hao", "拟好") < 0.01);
+    }
 }

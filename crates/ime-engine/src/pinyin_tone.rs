@@ -6,13 +6,23 @@
 //! precomposed Latin letters and falls back to combining marks for letters that
 //! have no precomposed tone form (e.g. `m`, `n`, `ê`).
 
-use crate::syllable::{is_valid_syllable, normalize_syllable};
+use crate::syllable::{has_full_syllable_path, is_valid_syllable, normalize_syllable};
 
-/// Mode trigger: `v` + an ASCII lowercase letter. `v1+2` stays the calculator,
-/// and ordinary pinyin never starts with `v`.
+/// Mode trigger: `v` + lowercase letters that actually form Pinyin syllables.
+/// `v1+2` stays the calculator, and ordinary English/software names starting
+/// with `v` (e.g. `vscode`) must NOT be swallowed by tone mode.
 pub fn is_tone_input(raw: &str) -> bool {
     let bytes = raw.as_bytes();
-    bytes.len() >= 2 && bytes[0] == b'v' && bytes[1].is_ascii_lowercase()
+    if bytes.len() < 2 || bytes[0] != b'v' || !bytes[1].is_ascii_lowercase() {
+        return false;
+    }
+    // Strip tone digits (and keep apostrophe boundaries); the remaining letters
+    // must be decomposable into valid syllables.
+    let body: String = raw[1..]
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || *c == '\'')
+        .collect();
+    has_full_syllable_path(&body)
 }
 
 /// Keys accepted while in tone mode. Digits are tone numbers here, never
@@ -140,6 +150,12 @@ mod tests {
         assert!(!is_tone_input("v"));
         assert!(!is_tone_input("v1+2"));
         assert!(!is_tone_input("nihao"));
+        assert!(is_tone_input("vbei3jing1"));
+        assert!(is_tone_input("vnv3"));
+        assert!(is_tone_input("vxi1'an1"));
+        // English/software names beginning with `v` must pass through intact.
+        assert!(!is_tone_input("vscode"));
+        assert!(!is_tone_input("vue"));
         assert!(is_tone_char('3'));
         assert!(is_tone_char('\''));
         assert!(!is_tone_char('7'));

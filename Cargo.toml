@@ -7,10 +7,11 @@ members = [
     "crates/ime-tsf",
     "tools/dict-builder",
     "tools/luming-setup",
+    "tools/replay-bench",
 ]
 
 [workspace.package]
-version = "1.2.2"
+version = "1.3.0"
 edition = "2021"
 
 [workspace.dependencies]

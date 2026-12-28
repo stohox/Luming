@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 
+use crate::context::ContextModel;
 use crate::dict::Dictionary;
 use crate::scheme::InputScheme;
-use crate::syllable::{build_syllable_dag, SyllableEdge};
+use crate::syllable::{build_syllable_dag, fuzzy_syllable_variants, SyllableEdge};
 use crate::user_dict::UserDict;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +31,52 @@ pub fn decode(
     dict: &Dictionary,
     user_dict: &UserDict,
     max_candidates: usize,
+) -> DecodeResult {
+    decode_with_context(
+        raw,
+        scheme,
+        dict,
+        user_dict,
+        max_candidates,
+        &ContextModel::default(),
+    )
+}
+
+/// Knobs used by the offline replay benchmark to measure each improvement.
+#[derive(Debug, Clone, Copy)]
+pub struct DecodeConfig {
+    /// Offer candidates for common mispronunciations (z/zh, in/ing, ...).
+    pub fuzzy: bool,
+}
+
+impl Default for DecodeConfig {
+    fn default() -> Self {
+        Self { fuzzy: true }
+    }
+}
+
+/// Like `decode`, but ranks candidates with the user's local context model
+/// (word-to-word associations learned from their own committed text).
+pub fn decode_with_context(
+    raw: &str,
+    scheme: InputScheme,
+    dict: &Dictionary,
+    user_dict: &UserDict,
+    max_candidates: usize,
+    context: &ContextModel,
+) -> DecodeResult {
+    decode_with_config(raw, scheme, dict, user_dict, max_candidates, context, DecodeConfig::default())
+}
+
+/// Full-control decode entry point, used by `tools/replay-bench` for A/B runs.
+pub fn decode_with_config(
+    raw: &str,
+    scheme: InputScheme,
+    dict: &Dictionary,
+    user_dict: &UserDict,
+    max_candidates: usize,
+    context: &ContextModel,
+    config: DecodeConfig,
 ) -> DecodeResult {
     if raw.is_empty() {
         return DecodeResult {
@@ -66,6 +113,10 @@ pub fn decode(
         if text.is_empty() || user_dict.is_blocked(&py_key, &text) || !seen.insert(text.clone()) {
             return;
         }
+        // Local context: candidates that continue what the user just wrote get
+        // a bounded boost (<=14), enough to reorder peers within a score band
+        // but never to jump a whole band or override a pin.
+        let score = score + context.boost(&text);
         // Ctrl+0 pins a candidate: keep it at #1 regardless of frequency bands.
         let score = if user_dict.is_pinned(&py_key, &text) {
             1_000_000.0 + score
@@ -98,7 +149,7 @@ pub fn decode(
             if exact.iter().any(|e| e.word == uw.word.as_str()) {
                 continue;
             }
-            let confirmations = uw.count as f64;
+            let confirmations = user_dict.effective_count(&span.key, &uw.word);
             let bonus = if confirmations >= 3.0 {
                 78.0 + (confirmations + 1.0).ln() * 3.0
             } else {
@@ -113,6 +164,27 @@ pub fn decode(
                 + (span.syl_count as f64) * 4.0
                 + uboost;
             push_cand(score, e.word.to_string(), n, span.key.clone());
+        }
+    }
+
+    // 1a-fuzzy. Common mispronunciations (z/zh, in/ing, n/l, ...) should not
+    // force a retype: offer the correctly-spelled dictionary words as lower-ranked
+    // candidates. `pinyin_key` uses the REAL dictionary key, so learning records
+    // the correct spelling instead of the typo.
+    if config.fuzzy && raw.len() <= 12 {
+        for span in spans_from_start.iter().filter(|s| s.end == n && !s.has_prefix) {
+            for variant in fuzzy_key_variants(&span.key, 16) {
+                for e in dict.lookup_exact(&variant, 6) {
+                    let uboost = user_boost(user_dict, &variant, e.word);
+                    // Ceiling stays below the exact-match band (80 + ln(weight)),
+                    // so a correctly typed word never loses to a fuzzy guess.
+                    let score = 62.0
+                        + (e.weight as f64 + 1.0).ln()
+                        + (span.syl_count as f64) * 2.0
+                        + uboost;
+                    push_cand(score, e.word.to_string(), n, variant.clone());
+                }
+            }
         }
     }
 
@@ -167,7 +239,7 @@ pub fn decode(
     for span in partial_spans {
         let len_bonus = (span.syl_count as f64) * 6.0;
         for uw in user_dict.lookup(&span.key) {
-            let score = 45.0 + len_bonus + (uw.count as f64 + 1.0).ln() * 5.0;
+            let score = 45.0 + len_bonus + (user_dict.effective_count(&span.key, &uw.word) + 1.0).ln() * 5.0;
             push_cand(score, uw.word.clone(), span.end, span.key.clone());
         }
         let lim = if span.syl_count == 1 { 25 } else { 8 };
@@ -200,12 +272,53 @@ pub fn decode(
     }
 }
 
+/// Bounded Cartesian product of fuzzy syllable substitutions for a space-separated
+/// pinyin key. Keeps the exact syllable as well, then drops the all-exact combo.
+fn fuzzy_key_variants(key: &str, max: usize) -> Vec<String> {
+    let mut combos: Vec<Vec<&str>> = vec![Vec::new()];
+    for syl in key.split(' ') {
+        let variants = fuzzy_syllable_variants(syl);
+        let mut next: Vec<Vec<&str>> = Vec::new();
+        for combo in &combos {
+            let mut exact = combo.clone();
+            exact.push(syl);
+            next.push(exact);
+            for &v in &variants {
+                if next.len() >= max {
+                    break;
+                }
+                let mut changed = combo.clone();
+                changed.push(v);
+                next.push(changed);
+            }
+            if next.len() >= max {
+                break;
+            }
+        }
+        combos = next;
+    }
+    let mut out = Vec::new();
+    for combo in combos {
+        let candidate = combo.join(" ");
+        if candidate != key {
+            out.push(candidate);
+        }
+        if out.len() >= max {
+            break;
+        }
+    }
+    out
+}
+
 fn user_boost(user_dict: &UserDict, key: &str, word: &str) -> f64 {
-    let c = user_dict.count_for(key, word);
-    if c == 0 {
+    let eff = user_dict.effective_count(key, word);
+    if eff <= 0.01 {
         0.0
     } else {
-        12.0 + (c as f64 + 1.0).ln() * 4.0
+        // The "I explicitly picked this" bonus is itself recency-scaled: a
+        // freshly learned word keeps the original magnitude, while a word not
+        // used for months fades back to plain dictionary ranking.
+        12.0 * user_dict.recency_factor(key, word) + (eff + 1.0).ln() * 4.0
     }
 }
 
@@ -400,8 +513,8 @@ fn best_word_for_span(
             if user_dict.is_blocked(&span.key, &uw.word) {
                 continue;
             }
-            let sc = (-4.5 + (uw.count as f64 + 1.0).ln() * 1.0 + len_bonus + WORD_BOUNDARY_COST)
-                .min(-0.5);
+            let eff = user_dict.effective_count(&span.key, &uw.word);
+            let sc = (-4.5 + (eff + 1.0).ln() + len_bonus + WORD_BOUNDARY_COST).min(-0.5);
             if best.as_ref().map(|b| sc > b.2).unwrap_or(true) {
                 best = Some((uw.word.clone(), span.key.clone(), sc));
             }
@@ -413,9 +526,9 @@ fn best_word_for_span(
             .into_iter()
             .find(|e| !user_dict.is_blocked(&span.key, e.word));
         if let Some(top) = top {
-            let ucount = user_dict.count_for(&span.key, top.word);
-            let uboost = if ucount > 0 {
-                3.0 + (ucount as f64 + 1.0).ln() * 1.0
+            let ueff = user_dict.effective_count(&span.key, top.word);
+            let uboost = if ueff > 0.01 {
+                3.0 * user_dict.recency_factor(&span.key, top.word) + (ueff + 1.0).ln()
             } else {
                 0.0
             };
@@ -567,5 +680,83 @@ mod tests {
         user.record("ni hao", "拟好");
         let res = decode("nihao", InputScheme::FullPinyin, &dict, &user, 10);
         assert_eq!(res.candidates[0].text, "拟好");
+    }
+
+    fn fuzzy_dict() -> Dictionary {
+        let rows = [
+            ("早", "zao", 100),
+            ("照", "zhao", 90_000),
+            ("找", "zhao", 80_000),
+            ("今", "jin", 50_000),
+            ("京", "jing", 40_000),
+            ("中", "zhong", 60_000),
+            ("你好", "ni hao", 500_000),
+        ];
+        Dictionary::from_bytes(&crate::dict::compile_dictionary_bytes(
+            rows.into_iter()
+                .map(|(w, p, x)| (w.to_string(), p.to_string(), x)),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn fuzzy_candidates_appear_without_beating_exact_match() {
+        let dict = fuzzy_dict();
+        let user = UserDict::in_memory();
+        let res = decode("zao", InputScheme::FullPinyin, &dict, &user, 20);
+        assert_eq!(res.candidates[0].text, "早", "got {res:?}");
+        let zhao = res.candidates.iter().find(|c| c.text == "照").unwrap();
+        assert_eq!(zhao.pinyin_key, "zhao");
+
+        let res2 = decode("jing", InputScheme::FullPinyin, &dict, &user, 20);
+        assert_eq!(res2.candidates[0].text, "京", "got {res2:?}");
+        assert!(res2.candidates.iter().any(|c| c.text == "今"));
+    }
+
+    #[test]
+    fn fuzzy_key_variants_are_bounded_and_exclude_the_exact_key() {
+        let variants = fuzzy_key_variants("zhong guo", 16);
+        assert!(variants.len() <= 16);
+        assert!(!variants.contains(&"zhong guo".to_string()));
+        assert!(variants.contains(&"zong guo".to_string()));
+    }
+
+    #[test]
+    fn context_association_promotes_the_word_user_writes_next() {
+        let dict = Dictionary::built_in_fallback();
+        let user = UserDict::in_memory();
+        let baseline = decode("nihao", InputScheme::FullPinyin, &dict, &user, 10);
+        assert_eq!(baseline.candidates[0].text, "你好");
+
+        let mut ctx = crate::context::ContextModel::default();
+        // The user repeatedly writes 拟好 right after 今天.
+        for _ in 0..10 {
+            ctx.observe("拟好");
+            ctx.observe("今天");
+        }
+        let res = decode_with_context(
+            "nihao",
+            InputScheme::FullPinyin,
+            &dict,
+            &user,
+            10,
+            &ctx,
+        );
+        assert_eq!(res.candidates[0].text, "拟好", "got {res:?}");
+    }
+
+    #[test]
+    fn stale_learning_fades_back_to_dictionary() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let dict = Dictionary::built_in_fallback();
+        let path = std::env::temp_dir().join(format!("luming_decay_{}.tsv", std::process::id()));
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let stale = now - 180 * 86_400;
+        std::fs::write(&path, format!("ni hao\t拟好\t20\t{stale}\n")).unwrap();
+        let user = UserDict::load_or_create(path.clone());
+        assert!(user.effective_count("ni hao", "拟好") < 0.5);
+        let res = decode("nihao", InputScheme::FullPinyin, &dict, &user, 10);
+        assert_eq!(res.candidates[0].text, "你好", "got {res:?}");
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -2,7 +2,8 @@
 
 use ime_protocol::{KeyResponse, MOD_ALT, MOD_CAPS, MOD_CTRL, MOD_SHIFT};
 
-use crate::decoder::{decode, Candidate};
+use crate::context::ContextModel;
+use crate::decoder::{decode_with_context, Candidate};
 use crate::dict::Dictionary;
 use crate::en_dict::suggest_english;
 use crate::phrases::PhraseBook;
@@ -373,6 +374,29 @@ impl Session {
         dict: &Dictionary,
         user_dict: &mut UserDict,
     ) -> KeyResponse {
+        self.handle_key_with_context(
+            vk,
+            ch,
+            modifiers,
+            scheme,
+            dict,
+            user_dict,
+            &ContextModel::default(),
+        )
+    }
+
+    /// Like `handle_key`, but ranks candidates with the user's local context
+    /// model. The host owns the model and passes it in for each keystroke.
+    pub fn handle_key_with_context(
+        &mut self,
+        vk: u16,
+        ch: u32,
+        modifiers: u8,
+        scheme: InputScheme,
+        dict: &Dictionary,
+        user_dict: &mut UserDict,
+        context: &ContextModel,
+    ) -> KeyResponse {
         // Track last ASCII digit when passing through so `3.14` keeps half-width dot!
         if !self.test_key(vk, ch, modifiers) {
             if let Some(c) = char::from_u32(ch) {
@@ -397,7 +421,7 @@ impl Session {
             && (modifiers & MOD_CTRL) != 0
             && (modifiers & MOD_ALT) == 0
         {
-            return self.handle_candidate_edit(vk, c, scheme, dict, user_dict);
+            return self.handle_candidate_edit(vk, c, scheme, dict, user_dict, context);
         }
 
         // --- Not composing yet ---
@@ -405,12 +429,12 @@ impl Session {
             if let Some(ch_val) = c {
                 if !self.is_chinese && ch_val.is_ascii_alphabetic() {
                     self.raw_remaining.push(ch_val);
-                    self.refresh(scheme, dict, user_dict);
+                    self.refresh(scheme, dict, user_dict, context);
                     return self.state_response(true, None);
                 }
                 if self.is_chinese && ch_val.is_ascii_lowercase() && (modifiers & MOD_SHIFT) == 0 {
                     self.raw_remaining.push(ch_val);
-                    self.refresh(scheme, dict, user_dict);
+                    self.refresh(scheme, dict, user_dict, context);
                     return self.state_response(true, None);
                 }
                 if self.is_chinese {
@@ -432,7 +456,7 @@ impl Session {
                     && self.raw_remaining.len() < 128
                 {
                     self.raw_remaining.push(ch_val);
-                    self.refresh(scheme, dict, user_dict);
+                    self.refresh(scheme, dict, user_dict, context);
                     return self.state_response(true, None);
                 }
             }
@@ -441,7 +465,7 @@ impl Session {
             if let Some(ch_val) = c {
                 if crate::calc::is_calc_char(ch_val) && self.raw_remaining.len() < 64 {
                     self.raw_remaining.push(ch_val);
-                    self.refresh(scheme, dict, user_dict);
+                    self.refresh(scheme, dict, user_dict, context);
                     return self.state_response(true, None);
                 }
             }
@@ -463,7 +487,7 @@ impl Session {
             if let Some(ch_val) = c.filter(|ch| !ch.is_control()) {
                 if crate::pinyin_tone::is_tone_char(ch_val) && self.raw_remaining.len() < 64 {
                     self.raw_remaining.push(ch_val);
-                    self.refresh(scheme, dict, user_dict);
+                    self.refresh(scheme, dict, user_dict, context);
                     return self.state_response(true, None);
                 }
                 // Punctuation commits the toned text plus the Chinese mark.
@@ -499,12 +523,12 @@ impl Session {
                 if self.raw_remaining.is_empty() && self.locked_segments.is_empty() {
                     self.clear_composition();
                 } else {
-                    self.refresh(scheme, dict, user_dict);
+                    self.refresh(scheme, dict, user_dict, context);
                 }
                 return self.state_response(true, None);
             }
             VK_SPACE => {
-                let mut commit = self.select_index(self.selected_idx, scheme, dict, user_dict);
+                let mut commit = self.select_index(self.selected_idx, scheme, dict, user_dict, context);
                 if !self.is_chinese {
                     if let Some(ref mut text) = commit {
                         text.push(' ');
@@ -549,7 +573,7 @@ impl Session {
             if allow_letter {
                 if self.raw_remaining.len() < 48 {
                     self.raw_remaining.push(ch_val);
-                    self.refresh(scheme, dict, user_dict);
+                    self.refresh(scheme, dict, user_dict, context);
                 }
                 return self.state_response(true, None);
             }
@@ -557,14 +581,14 @@ impl Session {
                 // `v` + digit starts the calculator rather than selecting #1.
                 if self.is_chinese && self.raw_remaining == "v" {
                     self.raw_remaining.push(ch_val);
-                    self.refresh(scheme, dict, user_dict);
+                    self.refresh(scheme, dict, user_dict, context);
                     return self.state_response(true, None);
                 }
                 let d = (ch_val as u8 - b'0') as usize;
                 if (1..=self.page_size).contains(&d) {
                     let page_start = (self.selected_idx / self.page_size) * self.page_size;
                     let target = page_start + (d - 1);
-                    let commit = self.select_index(target, scheme, dict, user_dict);
+                    let commit = self.select_index(target, scheme, dict, user_dict, context);
                     return self.state_response(true, commit);
                 }
             }
@@ -573,7 +597,7 @@ impl Session {
                 && self.raw_remaining.len() < 128
             {
                 self.raw_remaining.push(ch_val);
-                self.refresh(scheme, dict, user_dict);
+                self.refresh(scheme, dict, user_dict, context);
                 return self.state_response(true, None);
             }
             // 以词定字: `[` takes the first character of the highlighted word,
@@ -631,6 +655,7 @@ impl Session {
         scheme: InputScheme,
         dict: &Dictionary,
         user_dict: &mut UserDict,
+        context: &ContextModel,
     ) -> KeyResponse {
         let mut changed = false;
         if vk == VK_BACK {
@@ -657,7 +682,7 @@ impl Session {
         }
         if changed {
             let _ = user_dict.save_if_dirty();
-            self.refresh(scheme, dict, user_dict);
+            self.refresh(scheme, dict, user_dict, context);
         }
         self.state_response(true, None)
     }
@@ -678,7 +703,13 @@ impl Session {
         }
     }
 
-    fn refresh(&mut self, scheme: InputScheme, dict: &Dictionary, user_dict: &UserDict) {
+    fn refresh(
+        &mut self,
+        scheme: InputScheme,
+        dict: &Dictionary,
+        user_dict: &UserDict,
+        context: &ContextModel,
+    ) {
         if !self.is_chinese {
             self.preedit_tail = self.raw_remaining.clone();
             self.candidates = suggest_english(&self.raw_remaining, user_dict, 30);
@@ -729,7 +760,7 @@ impl Session {
             self.selected_idx = 0;
             return;
         }
-        let res = decode(&self.raw_remaining, scheme, dict, user_dict, 50);
+        let res = decode_with_context(&self.raw_remaining, scheme, dict, user_dict, 50, context);
         self.preedit_tail = res.preedit_display;
         // Exact quick-phrase codes outrank decoded pinyin candidates. They carry
         // no pinyin key, so accepting one never pollutes frequency learning.
@@ -759,6 +790,7 @@ impl Session {
         scheme: InputScheme,
         dict: &Dictionary,
         user_dict: &mut UserDict,
+        context: &ContextModel,
     ) -> Option<String> {
         let Some(cand) = self.candidates.get(idx).cloned() else {
             let text = self.commit_best_remaining();
@@ -801,7 +833,7 @@ impl Session {
             Some(full_text)
         } else {
             self.raw_remaining = rest;
-            self.refresh(scheme, dict, user_dict);
+            self.refresh(scheme, dict, user_dict, context);
             None
         }
     }

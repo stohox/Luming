@@ -11,7 +11,8 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
 };
@@ -620,7 +621,7 @@ impl UiState {
                         bottom: pad_y + pre_h + 2.0,
                     },
                     &pre_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                     Default::default(),
                 );
             }
@@ -652,7 +653,7 @@ impl UiState {
                             bottom: pad_y + pre_h + 2.0,
                         },
                         &page_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         Default::default(),
                     );
                 }
@@ -733,7 +734,7 @@ impl UiState {
                             bottom: row2_y + box_h,
                         },
                         b,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         Default::default(),
                     );
                 }
@@ -761,7 +762,7 @@ impl UiState {
                             bottom: row2_y + box_h,
                         },
                         b,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         Default::default(),
                     );
                 }

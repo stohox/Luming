@@ -19,6 +19,9 @@
   - 内置**小鹤双拼**与**自然码双拼**，可在任务栏托盘右键一键切换。
   - `Enter` 直接上屏原始英文字母；数字后输入 `.` 自动保持半角小数点。
   - 纯本地词频学习与自造词记忆（`%APPDATA%\Luming\user_dict.tsv`）；**只有显式选中非首位候选才计入学习**，首位直接上屏不再形成错误词的正反馈。
+  - **本地上下文联想（更懂你）**：从上屏词序列学习「上文 → 下文」接续关系（例如打完「今天」再打 `tq`，「天气」自动靠前）；同一上文反复选过的非首选词会升到 #1。学习权重按 **30 天半衰期**衰减，几个月前误选的词会自然回落，候选始终跟着你现在写的内容走。数据只存本地，零联网。
+  - **模糊拼音容错**：支持 `z/zh`、`c/ch`、`s/sh`、`in/ing`、`en/eng`、`an/ang`、`n/l` 及其组合混淆（如 `zuan` 也能出「庄」）；正确拼写的词始终排在模糊猜测之前，且词频学习记录的是**真实拼音**而非错拼。
+  - **内置符号 / Emoji 快捷输入**：输入 `v` + 短码即可呼出候选（如 `vdh` → `、`、`vax` → ❤️、`vbq` → 表情总览可翻页），覆盖中文标点、数学符号、单位货币、箭头、星标几何、序号与常用表情；候选窗启用彩色字体渲染，emoji 正常显示。纯内置静态表、零联网，且可用 `custom_phrases.tsv` 同名编码覆盖或扩展。
   - **N-best 整句候选**：Viterbi 次优路径一并给出 2~3 条完整整句，长句不必逐词选。
   - **输入小工具**：`v` + 算式直接算结果、`rq`/`sj`/`xq` 出本地日期/时间/星期、网址与邮箱自动原样直通、自定义快捷短语。
   - **带调拼音输入**：`v` + 数字标调拼音（如 `vbei3jing1` → `běijīng`）实时自动标调，遵循「有 a 不放过，没 a 找 o、e，i、u 并列标在后」；`v` 代 `ü`（`vnv3` → `nǚ`），`5`/`0` 为轻声不标调，优先输出 Unicode 预组合字符。空格/回车上屏，候选窗第 2 项为不带调版本。
@@ -43,12 +46,31 @@
 | `Ctrl+1`~`Ctrl+9` | 删除对应编号的候选词（写入屏蔽表） |
 | `Ctrl+0` | 置顶 / 取消置顶当前高亮候选 |
 | `Ctrl+Backspace` | 撤销上一次候选词删除 |
+| `v` + 符号/表情短码 | 出符号或 emoji 候选（见下表） |
+
+## 符号与 Emoji 输入
+
+输入 `v` + 短码出候选，`Space` / `1`~`5` 选中、`-` / `=` 翻页。类别码一次给出整组候选，直接翻页挑选即可：
+
+| 编码 | 内容 |
+| :--- | :--- |
+| `vbd` | 中文标点：、。，《》【】「」……——· |
+| `vsx` | 数学符号：≈ ≠ ≤ ≥ ± × ÷ √ ∞ ∑ π |
+| `vdw` | 单位货币：¥ € £ ° ℃ ℉ ‰ § © ® ™ ㎡ |
+| `vjt` | 箭头：→ ← ↑ ↓ ↔ ⇒ ⇔ ↗ ↘ |
+| `vxh` | 星标几何：★ ☆ ● ○ ◆ □ ■ ▲ ✓ ✗ ♠ ♥ |
+| `vbq` | Emoji 总览：😂 😊 😍 👍 🎉 ✨ 🔥 ❤️ 🚀 ✅ |
+| `vxx` / `vsc` | 笑脸情绪 / 手势人物 |
+| `vbh` | 带圈序号与罗马数字：① ② ③ Ⅰ Ⅱ Ⅲ |
+| 精确码 | `vdh`=`、` `vsh`=…… `vhh`=—— `vax`=❤️ `vdz`=👍 `vok`=✅ `vjj`=❌ `vstar`=⭐ `vfire`=🔥 `vbug`=🐛 `vbulb`=💡 `vyb`=¥ `vwd`=℃ |
+
+所有编码均为 `v` + 非拼音短码，不会与正常拼音、计算器（`v1+2`）或带调拼音（`vbei3jing1`）冲突；符号候选不参与词频学习。可在 `%APPDATA%\Luming\custom_phrases.tsv` 里写同名编码覆盖或新增（如 `vdh\t自定义符号`）。
 
 ## 下载与安装
 
 ### 方式一：图形化单文件安装程序（推荐）
 
-1. 前往 [Releases](https://github.com/stohox/Luming/releases/latest) 下载 **`Luming-Setup-v1.2.2-x64.exe`**。
+1. 前往 [Releases](https://github.com/stohox/Luming/releases/latest) 下载 **`Luming-Setup-v1.3.0-x64.exe`**。
 2. 直接双击运行（确认 UAC 权限），点击 **「一键安装」**，自动完成注册、UWP 权限配置与开机静默自启。
 3. 按 `Win + Space` 选择 **`鹿鸣 Luming`** 即可开始打字！
 4. **日后升级**：
@@ -58,12 +80,13 @@
 
 ### 方式二：从源码自行构建
 
-1. **构建核心产物与单文件安装程序**（将在 `dist/` 生成 `luming_tsf.dll`、`luming_tsf32.dll`、`Luming.exe`、`base.dict` 与 `Luming-Setup-v1.2.2-x64.exe`）：
+1. **构建核心产物与单文件安装程序**（将在 `dist/` 生成 `luming_tsf.dll`、`luming_tsf32.dll`、`Luming.exe`、`base.dict` 与 `Luming-Setup-v1.3.0-x64.exe`）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\build-dist.ps1
    ```
    32 位 TSF 外壳是**可选构建依赖**：需要 `rustup target add i686-pc-windows-gnu`，并把 mingw-w64 i686 工具链目录写入环境变量 `LUMING_MINGW32_DIR`（该目录下需有 `bin\i686-w64-mingw32-gcc.exe`），或直接指定 `CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER`。缺少该工具链时脚本会复用已有的 `dist\luming_tsf32.dll`，否则只构建 64 位版（32 位应用不支持）。
-2. **安装并注册**：双击 `dist\Luming-Setup-v1.2.2-x64.exe`（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`）。安装器会分别用 `System32` 与 `SysWOW64` 的 `regsvr32` 注册两种位数的 COM 外壳，卸载时同样双位数注销。
+2. **安装并注册**：双击 `dist\Luming-Setup-v1.3.0-x64.exe`（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`）。安装器会分别用 `System32` 与 `SysWOW64` 的 `regsvr32` 注册两种位数的 COM 外壳，卸载时同样双位数注销。
+3. **离线回放评测**（可选）：`cargo run --release -p replay-bench -- --context`，用自带词库回放量化候选首选命中率、错拼容错收益、上下文偏好学习与解码延迟，纯本地不联网。
 
 ## 配置与数据目录
 
@@ -72,4 +95,5 @@
 - 用户词库：`%APPDATA%\Luming\user_dict.tsv`（纯文本 TSV，方便备份与迁移）
 - 自定义快捷短语：`%APPDATA%\Luming\custom_phrases.tsv`（每行 `编码<TAB>短语`，如 `dz<TAB>收货地址`）
 - 置顶 / 屏蔽词：`%APPDATA%\Luming\pinned.tsv`、`blocked.tsv`
+- 本地上下文联想：`%APPDATA%\Luming\context.tsv`（`上文词<TAB>下文词<TAB>次数`，只记录自己上屏词之间的接续，纯本地）
 - 也可直接右键任务栏托盘 `中`/`英` 图标打开「鹿鸣小窗」、切换方案与皮肤或打开配置目录。

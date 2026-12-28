@@ -265,6 +265,11 @@ fn e2e_server_pipe_and_com_dll() {
         type_ascii_and_commit(&mut pipe, sid, "vscode", 0x0D, '\r'),
         "vscode"
     );
+    // Built-in symbol / emoji quick codes (v-prefixed, never collide with pinyin)
+    assert_eq!(type_ascii_and_commit(&mut pipe, sid, "vdh", 0x20, ' '), "、");
+    assert_eq!(type_ascii_and_commit(&mut pipe, sid, "vax", 0x20, ' '), "❤️");
+    // Category browsing: pick the 2nd emoji from `vbq`
+    assert_eq!(type_ascii_and_commit(&mut pipe, sid, "vbq", '2' as u16, '2'), "😊");
 
     // Shift tap mode toggle -> English mode predicts English words while keeping exact typed text as #1!
     match rpc(&mut pipe, &Request::ToggleMode { session_id: sid }) {

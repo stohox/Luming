@@ -1,5 +1,6 @@
 //! User-defined quick phrases (`custom_phrases.tsv`, `code<TAB>text`) plus
-//! server-provided dynamic phrases (`rq`/`sj`/`xq`). Plain text, 100% offline.
+//! server-provided dynamic phrases (`rq`/`sj`/`xq`) and built-in symbol/emoji
+//! codes. Plain text, 100% offline.
 
 use std::collections::HashMap;
 use std::fs;
@@ -39,7 +40,10 @@ impl PhraseBook {
                 "# 例：\n",
                 "# mail\tme@example.com\n",
                 "# addr\t某某市某某区某某路 1 号\n",
-                "# 内置动态编码：rq=日期，sj=时间，xq=星期（你的自定义可覆盖它们）。\n"
+                "# 内置动态编码：rq=日期，sj=时间，xq=星期（你的自定义可覆盖它们）。\n",
+                "# 内置符号/表情编码：vbd=中文标点, vsx=数学, vdw=单位货币, vjt=箭头, vxh=星标几何,\n",
+                "#   vbq=表情总览, vxx=笑脸, vsc=手势, vbh=序号；精确码如 vdh=、, vax=❤️, vdz=👍。\n",
+                "#   以上均为 v + 短码，可用本文件的同名编码覆盖或扩展。\n"
             );
             if let Some(dir) = path.parent() {
                 let _ = fs::create_dir_all(dir);
@@ -84,6 +88,14 @@ impl PhraseBook {
                 }
             }
         }
+        // Built-in symbol/emoji codes are the lowest-priority layer: the user's
+        // own `custom_phrases.tsv` entries (and dynamic phrases) always win.
+        for p in crate::symbol_dict::lookup(code) {
+            let text = (*p).to_string();
+            if !out.contains(&text) {
+                out.push(text);
+            }
+        }
         out
     }
 }
@@ -107,5 +119,15 @@ mod tests {
         );
         assert_eq!(book.lookup("rq"), vec!["2026-12-19"]);
         assert!(book.lookup("Mail").is_empty());
+    }
+
+    #[test]
+    fn builtin_symbol_codes_are_last_and_user_can_override() {
+        let mut book = PhraseBook::in_memory();
+        assert_eq!(book.lookup("vdh"), vec!["、"]);
+        assert!(book.lookup("vbq").len() > 20);
+        assert!(book.lookup("nihao").is_empty());
+        book.insert("vdh", "自定义顿号");
+        assert_eq!(book.lookup("vdh"), vec!["自定义顿号", "、"]);
     }
 }

@@ -56,6 +56,59 @@ pub fn is_valid_prefix(s: &str) -> bool {
     prefix_set().contains(s)
 }
 
+/// Common confusable Pinyin pairs (flat/retroflex initials, front/back nasals,
+/// and `n`/`l`). Used to offer fuzzy candidates without changing segmentation.
+const FUZZY_INITIALS: &[(&str, &str)] = &[
+    ("zh", "z"), ("z", "zh"),
+    ("ch", "c"), ("c", "ch"),
+    ("sh", "s"), ("s", "sh"),
+    ("n", "l"), ("l", "n"),
+];
+const FUZZY_FINALS: &[(&str, &str)] = &[
+    ("ing", "in"), ("in", "ing"),
+    ("eng", "en"), ("en", "eng"),
+    ("ang", "an"), ("an", "ang"),
+    ("iang", "ian"), ("ian", "iang"),
+    ("uang", "uan"), ("uan", "uang"),
+];
+
+/// Valid syllables that differ from `syl` by one common mispronunciation.
+/// Results are ordered by rule order and deduplicated; `syl` itself is excluded.
+pub fn fuzzy_syllable_variants(syl: &str) -> Vec<&'static str> {
+    let set = syllable_set();
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut add = |candidate: &str| {
+        if let Some(&valid) = set.get(candidate) {
+            if valid != syl && !out.contains(&valid) {
+                out.push(valid);
+            }
+        }
+    };
+    for &(from, to) in FUZZY_INITIALS {
+        if let Some(rest) = syl.strip_prefix(from) {
+            add(&format!("{to}{rest}"));
+        }
+    }
+    for &(from, to) in FUZZY_FINALS {
+        if let Some(head) = syl.strip_suffix(from) {
+            add(&format!("{head}{to}"));
+        }
+    }
+    // Two confusions at once (e.g. `zhuang` typed as `zuan`) is common for
+    // speakers who merge both retroflex initials and front/back nasals.
+    for &(i_from, i_to) in FUZZY_INITIALS {
+        if let Some(rest) = syl.strip_prefix(i_from) {
+            for &(f_from, f_to) in FUZZY_FINALS {
+                if let Some(head) = rest.strip_suffix(f_from) {
+                    add(&format!("{i_to}{head}{f_to}"));
+                }
+            }
+        }
+    }
+    out.truncate(24);
+    out
+}
+
 /// Normalize `lue`/`nue` -> `lve`/`nve` to match `rime-ice` dictionary keys.
 pub fn normalize_syllable(s: &str) -> &str {
     match s {
@@ -276,5 +329,18 @@ mod tests {
     fn computes_initials() {
         assert_eq!(initials_key("ni hao"), "nh");
         assert_eq!(initials_key("zhong guo ren min"), "zgrm");
+    }
+
+    #[test]
+    fn fuzzy_variants_cover_common_confusions() {
+        assert!(fuzzy_syllable_variants("zao").contains(&"zhao"));
+        assert!(fuzzy_syllable_variants("zhong").contains(&"zong"));
+        assert!(fuzzy_syllable_variants("jin").contains(&"jing"));
+        assert!(fuzzy_syllable_variants("zhen").contains(&"zheng"));
+        assert!(fuzzy_syllable_variants("nan").contains(&"lan"));
+        assert!(fuzzy_syllable_variants("xiang").contains(&"xian"));
+        assert!(fuzzy_syllable_variants("zhuang").contains(&"zuan"));
+        assert!(!fuzzy_syllable_variants("zao").contains(&"zao"));
+        assert!(fuzzy_syllable_variants("notasyllable").is_empty());
     }
 }

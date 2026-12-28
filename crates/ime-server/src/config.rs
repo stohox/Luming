@@ -95,6 +95,11 @@ pub fn user_dict_path() -> PathBuf {
     app_data_dir().join("user_dict.tsv")
 }
 
+/// Local word-association data for context-aware candidate ranking.
+pub fn context_path() -> PathBuf {
+    app_data_dir().join("context.tsv")
+}
+
 pub fn phrases_path() -> PathBuf {
     app_data_dir().join("phrases.txt")
 }
