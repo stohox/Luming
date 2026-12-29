@@ -33,6 +33,8 @@ fn main() {
     let mut sample_cap = 3000usize;
     let mut no_fuzzy = false;
     let mut with_context = false;
+    let mut probe: Option<String> = None;
+    let mut user_dict_path: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -43,6 +45,8 @@ fn main() {
             "--sample" => { i += 1; sample_cap = args[i].parse().unwrap_or(3000); }
             "--no-fuzzy" => no_fuzzy = true,
             "--context" => with_context = true,
+            "--probe" => { i += 1; probe = Some(args[i].clone()); }
+            "--user-dict" => { i += 1; user_dict_path = Some(PathBuf::from(&args[i])); }
             other => eprintln!("unknown arg: {other}"),
         }
         i += 1;
@@ -55,6 +59,20 @@ fn main() {
             Dictionary::built_in_fallback()
         }
     };
+    // Diagnostic mode: dump the real candidate ranking for one input code.
+    if let Some(code) = probe {
+        let user = user_dict_path
+            .map(UserDict::load_or_create)
+            .unwrap_or_else(UserDict::in_memory);
+        let res = decode_with_config(&code, InputScheme::FullPinyin, &dict, &user, 50,
+            &ContextModel::default(), DecodeConfig::default());
+        println!("=== 候选诊断: {code} ({} 条) ===", res.candidates.len());
+        for (idx, c) in res.candidates.iter().enumerate() {
+            println!("  {:2}. {} [{}]", idx + 1, c.text, c.pinyin_key);
+        }
+        return;
+    }
+
     println!("=== 鹿鸣 Luming 离线回放评测 ===");
     println!("词典: {} ({} 词条 / {} 拼音 key)", dict_path.display(), dict.entry_count(), dict.key_count());
 

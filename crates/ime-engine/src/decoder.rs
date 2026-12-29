@@ -140,22 +140,27 @@ pub fn decode_with_config(
     // 1a. Full-span exact dictionary & user-dict matches (highest priority!).
     for span in spans_from_start.iter().filter(|s| s.end == n && !s.has_prefix) {
         let exact = dict.lookup_exact(&span.key, 15);
-        // User-created phrases (absent from the dictionary) live in a deliberately
-        // lower band: no syllable-count bonus and a ceiling below exact dictionary
-        // matches. A wrongly committed fragmented string such as `ni ha o` -> 你哈哦
-        // must never outrank a high-frequency dictionary word like 你好.
-        // Dictionary-backed words get their learning boost via `user_boost` below.
+        // User-created phrases (absent from the dictionary): an EXPLICIT
+        // selection must make the word visible on the first page next time, and
+        // repeated confirmations let it outrank dictionary words FOR THE SAME
+        // pinyin key. Previously these sat in the 40-point band, so a word like
+        // 混元 (learned once) ended up at rank 38 behind dozens of single chars —
+        // the user could never select it again to reinforce the learning.
+        //
+        // The ceiling is scoped to `dict_top` of this exact key. A fragmented
+        // wrong string such as `ni ha o` -> 你哈哦 (key "ni ha o", no dictionary
+        // words) still cannot outrank 你好 on the different key "ni hao".
+        let dict_top = exact
+            .first()
+            .map(|e| 80.0 + (e.weight as f64 + 1.0).ln() + (span.syl_count as f64) * 4.0)
+            .unwrap_or(84.0);
         for uw in user_dict.lookup(&span.key) {
             if exact.iter().any(|e| e.word == uw.word.as_str()) {
                 continue;
             }
-            let confirmations = user_dict.effective_count(&span.key, &uw.word);
-            let bonus = if confirmations >= 3.0 {
-                78.0 + (confirmations + 1.0).ln() * 3.0
-            } else {
-                40.0 + confirmations * 2.0
-            };
-            push_cand(bonus, uw.word.clone(), n, span.key.clone());
+            let eff = user_dict.effective_count(&span.key, &uw.word);
+            let learned = 84.0 + (eff + 1.0).ln() * 5.0 + (span.syl_count as f64) * 4.0;
+            push_cand(learned.min(dict_top + 6.0), uw.word.clone(), n, span.key.clone());
         }
         for e in &exact {
             let uboost = user_boost(user_dict, &span.key, e.word);
@@ -629,6 +634,25 @@ mod tests {
             full_sentences.len() >= 2,
             "expected >=2 whole-sentence candidates, got {full_sentences:?} / {res:?}"
         );
+    }
+
+    #[test]
+    fn learned_user_word_becomes_visible_then_takes_over() {
+        let dict = Dictionary::built_in_fallback();
+        let mut user = UserDict::in_memory();
+        // One explicit selection: must land on the first page immediately.
+        user.record("ni hao", "泥好");
+        let res = decode("nihao", InputScheme::FullPinyin, &dict, &user, 10);
+        let rank = res.candidates.iter().position(|c| c.text == "泥好").unwrap();
+        assert!(rank <= 2, "one selection should be visible early, got rank {rank}: {res:?}");
+
+        // Repeated confirmations eventually beat the high-frequency dictionary
+        // word for the SAME pinyin key.
+        for _ in 0..7 {
+            user.record("ni hao", "泥好");
+        }
+        let res = decode("nihao", InputScheme::FullPinyin, &dict, &user, 10);
+        assert_eq!(res.candidates[0].text, "泥好", "got {res:?}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # 鹿鸣 Luming — 项目开发交接文档
 
 > 最后更新：2026-12-28  
-> 当前版本：**`v1.3.0`**（已推送 GitHub 并发布 Release，工作区干净）
+> 当前版本：**`v1.3.1`**（已推送 GitHub 并发布 Release，工作区干净）
 
 ---
 
@@ -16,7 +16,8 @@
   - `v1.2.0` (`dd4838b`)：N-best 整句候选、词频可控、输入小工具、成语补充词库
   - `v1.2.1` (`89bd20b`)：更新检查器在 GitHub API 限流时回退 `releases.atom`
   - `v1.2.2` (`da765af`)：带调拼音输入 + 32 位 TSF 外壳（支持 WPS 等 32 位应用）
-  - `v1.3.0`（Latest）：本地上下文联想、近期优先词频、模糊拼音容错、符号/Emoji 快捷输入，以及 `vscode` 首字母被吞的修复
+  - `v1.3.0`：本地上下文联想、近期优先词频、模糊拼音容错、符号/Emoji 快捷输入，以及 `vscode` 首字母被吞的修复
+  - `v1.3.1`（Latest）：修复自造词学习反馈闭环（选过一次的词立刻进第一页，多次确认可上位），新增 `--probe` 候选诊断入口
 - **本地路径**：`D:\code\orca\zen-ime`（内部文件与标识已全部统一为 `luming`；仅最外层目录名因先前文件夹窗口占用尚未改名，关闭占用窗口后可直接改名为 `D:\code\orca\luming-ime`，内部脚本均采用相对路径不受影响）。
 
 ---
@@ -65,7 +66,7 @@ D:\code\orca\zen-ime\
 ├── tools/
 │   ├── dict-builder/              # data/raw/*.yaml -> data/base.dict 编译器
 │   ├── replay-bench/              # 离线回放评测（首选命中率 / 错拼容错 / 上下文联想 / 延迟）
-│   └── luming-setup/              # 纯 Rust 单文件图形化安装/升级/卸载器 -> dist/Luming-Setup-v1.3.0-x64.exe (9.6 MB)
+│   └── luming-setup/              # 纯 Rust 单文件图形化安装/升级/卸载器 -> dist/Luming-Setup-v1.3.1-x64.exe (9.6 MB)
 │       ├── build.rs               # miniz_oxide 压缩内嵌核心文件 + COFF 嵌入 icon + UAC Manifest
 │       ├── src/installer.rs       # 停服 / 清理旧 ZenIme / 占用 DLL 改名让路 + 重启清理 / 双位数 COM 注册 / 系统卸载项 / 降权拉起 Luming.exe
 │       └── src/main.rs            # Direct2D 圆角自绘安装/升级/卸载界面（支持 --uninstall / --silent / --purge）
@@ -109,6 +110,7 @@ D:\code\orca\zen-ime\
    - **模糊拼音容错**：`syllable.rs` 的 `fuzzy_syllable_variants()` 生成平翘舌 / 前后鼻音 / n-l 及组合变体，`decoder.rs` 的 `fuzzy_key_variants()` 做有界笛卡尔积（≤16），模糊候选分数带（62 + ln(weight)）严格低于精确带（80 + ln(weight)），且 `pinyin_key` 记录真实拼音，不污染学习。
    - **可对照评测**：`DecodeConfig { fuzzy }` + `decode_with_config()` 供 `tools/replay-bench` 做 A/B；`Session::handle_key` / `decoder::decode` 保留旧签名包装默认行为，兼容性不受影响。
    - **顺带修复 v1.2.2 遗留问题**：`pinyin_tone::is_tone_input` 增加「剥离声调数字后须能切分为合法音节」约束，`vscode` / `vue` 等 `v` 开头的英文不再被带调拼音模式吞掉首字母（由 `e2e_pipe` 回归用例覆盖）。
+   - **自造词反馈闭环修复（2026-12-29）**：原 `1a` 把用户词典自造词放在 40 分带，选过一次的词仍排到 38 名之后，用户无法再选它来强化学习。现改为 `84 + ln(eff+1)*5 + 音节*4`，并以**同一拼音 key 的词典最高分 + 6** 为上限：选 1 次进第一页、多次确认可压过同 key 词典词，但碎片串（如 `ni ha o` 的 你哈哦）仍不能跨 key 抢 你好 的位置。用 `tools/replay-bench --probe "<code>" --user-dict <path>` 可复现真实候选排序。
 6. **符号 / Emoji 输入（2026-12-28 新增）**：
    - `symbol_dict.rs` 内置静态码表（9 个类别浏览码 + ~25 个精确码），`PhraseBook::lookup` 把它作为**最低优先级层**追加（用户 `custom_phrases.tsv` > dynamic > builtin），因此用户可用同名编码覆盖或扩展；符号候选无 `pinyin_key`，绝不污染词频学习。
    - 全部编码为 `v` + 非拼音短码，单测 `codes_never_collide_with_calculator_or_tone_pinyin` 保证不与计算器 / 带调拼音 / 正常拼音冲突。
@@ -142,10 +144,13 @@ powershell -ExecutionPolicy Bypass -File scripts\verify-pe.ps1
 cargo test -p ime-server --test e2e_pipe -- --ignored --nocapture
 
 # 5. 打包绿色便携版 ZIP
-powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version "1.3.0"
+powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version "1.3.1"
 
 # 6. 离线回放评测（release 更贴近真实延迟）
 cargo run --release -p replay-bench -- --context
+
+# 7. 诊断单个输入的真实候选排序（可加载用户词典复现现场）
+cargo run --release -p replay-bench -- --probe "hun'yuan" --user-dict "$env:APPDATA\Luming\user_dict.tsv"
 ```
 
 > **评测基线（2026-12-28，3000 条抽样，release）**：正常拼音 top1 63.43% / top5 76.07%，p50 0.947ms / p95 2.325ms；注入错拼 top5 48.07%（关闭模糊仅 1.74%，**+46.33pp**）；模拟偏好学习后非首选词 top1 0% → 98.50%；上下文回放无回归（+0.00pp）。

@@ -70,7 +70,7 @@
 
 ### 方式一：图形化单文件安装程序（推荐）
 
-1. 前往 [Releases](https://github.com/stohox/Luming/releases/latest) 下载 **`Luming-Setup-v1.3.0-x64.exe`**。
+1. 前往 [Releases](https://github.com/stohox/Luming/releases/latest) 下载 **`Luming-Setup-v1.3.1-x64.exe`**。
 2. 直接双击运行（确认 UAC 权限），点击 **「一键安装」**，自动完成注册、UWP 权限配置与开机静默自启。
 3. 按 `Win + Space` 选择 **`鹿鸣 Luming`** 即可开始打字！
 4. **日后升级**：
@@ -80,12 +80,12 @@
 
 ### 方式二：从源码自行构建
 
-1. **构建核心产物与单文件安装程序**（将在 `dist/` 生成 `luming_tsf.dll`、`luming_tsf32.dll`、`Luming.exe`、`base.dict` 与 `Luming-Setup-v1.3.0-x64.exe`）：
+1. **构建核心产物与单文件安装程序**（将在 `dist/` 生成 `luming_tsf.dll`、`luming_tsf32.dll`、`Luming.exe`、`base.dict` 与 `Luming-Setup-v1.3.1-x64.exe`）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\build-dist.ps1
    ```
    32 位 TSF 外壳是**可选构建依赖**：需要 `rustup target add i686-pc-windows-gnu`，并把 mingw-w64 i686 工具链目录写入环境变量 `LUMING_MINGW32_DIR`（该目录下需有 `bin\i686-w64-mingw32-gcc.exe`），或直接指定 `CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER`。缺少该工具链时脚本会复用已有的 `dist\luming_tsf32.dll`，否则只构建 64 位版（32 位应用不支持）。
-2. **安装并注册**：双击 `dist\Luming-Setup-v1.3.0-x64.exe`（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`）。安装器会分别用 `System32` 与 `SysWOW64` 的 `regsvr32` 注册两种位数的 COM 外壳，卸载时同样双位数注销。
+2. **安装并注册**：双击 `dist\Luming-Setup-v1.3.1-x64.exe`（或执行 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`）。安装器会分别用 `System32` 与 `SysWOW64` 的 `regsvr32` 注册两种位数的 COM 外壳，卸载时同样双位数注销。
 3. **离线回放评测**（可选）：`cargo run --release -p replay-bench -- --context`，用自带词库回放量化候选首选命中率、错拼容错收益、上下文偏好学习与解码延迟，纯本地不联网。
 
 ## 配置与数据目录
